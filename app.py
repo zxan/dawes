@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import FastAPI, Query
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
 import crawler as crawler_module
 import pinger as pinger_module
@@ -23,6 +23,7 @@ from url_utils import normalize_onion_url
 
 
 APP_TITLE = "Onion Churn Tracker"
+STATIC_DIR = Path(__file__).resolve().parent / "static"
 DB_FILE = "onions.db"
 LINKS_FILE = "links.txt"
 EDGES_FILE = "edges.json"
@@ -235,6 +236,49 @@ def index():
         "<!--BANNER-->", _SYNTHETIC_BANNER if DEMO_MODE else ""
     ).replace("<!--DBNAME-->", escape(Path(DB_FILE).name))
     return HTMLResponse(html)
+
+
+@app.get("/manifest.webmanifest")
+def manifest():
+    return JSONResponse(
+        {
+            "name": APP_TITLE,
+            "short_name": "Onion Churn",
+            "description": "Local Tor onion-service churn tracker.",
+            "start_url": "/",
+            "scope": "/",
+            "display": "standalone",
+            "background_color": "#ffffff",
+            "theme_color": "#141414",
+            "icons": [
+                {"src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+                {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+            ],
+        },
+        media_type="application/manifest+json",
+    )
+
+
+@app.get("/icon-192.png")
+def icon_192():
+    return FileResponse(STATIC_DIR / "icon-192.png", media_type="image/png")
+
+
+@app.get("/icon-512.png")
+def icon_512():
+    return FileResponse(STATIC_DIR / "icon-512.png", media_type="image/png")
+
+
+@app.get("/sw.js")
+def service_worker():
+    # No cache on purpose: the dashboard must always show fresh database state.
+    script = (
+        "self.addEventListener('install', () => self.skipWaiting());\n"
+        "self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));\n"
+        "self.addEventListener('fetch', () => {});\n"
+    )
+    return Response(script, media_type="application/javascript",
+                    headers={"Service-Worker-Allowed": "/"})
 
 
 @app.get("/health")
@@ -669,6 +713,14 @@ _SYNTHETIC_BANNER = (
 _DASHBOARD_HTML = """<!DOCTYPE html>
 <html lang="en">
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#141414">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" type="image/png" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/icon-192.png">
 <title>Onion Churn Tracker</title>
 <style>
 :root {
@@ -685,6 +737,7 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body {
   font-family: var(--sans);
   margin: 0; background: var(--paper); color: var(--ink);
@@ -759,7 +812,18 @@ button:focus-visible, input:focus-visible, a:focus-visible {
 }
 button:disabled { color: #aaa; border-color: var(--rule); cursor: not-allowed; }
 button.active { background: var(--ink); color: var(--paper); border-color: var(--ink); }
-
+.tabs { display: flex; align-items: center; gap: 2px; }
+.tab {
+  border: 0; border-bottom: 2px solid transparent; background: transparent;
+  padding: 6px 14px 5px; font-size: 10px; font-weight: 600;
+  letter-spacing: .08em; text-transform: uppercase; color: var(--muted);
+}
+.tab:hover:not(:disabled) { color: var(--ink); border-bottom-color: var(--rule-strong); }
+.tab.active, .tab.active:hover:not(:disabled) {
+  background: transparent; color: var(--ink); border-color: transparent;
+  border-bottom-color: var(--accent);
+}
+.tab .count { color: var(--faint); font-weight: 500; margin-left: 5px; }
 section { padding: 20px 28px 26px; }
 section + section { border-top: 1px solid var(--rule); }
 .sec-head { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
@@ -791,6 +855,8 @@ input[type=text]::placeholder { color: var(--faint); }
 .note.spacer { margin-left: auto; }
 
 table { width: 100%; border-collapse: collapse; font-size: 12px; table-layout: fixed; }
+.table-wrap { overflow-x: auto; }
+@media (max-width: 760px) { table { min-width: 720px; } }
 th {
   text-align: left; font-size: 10px; font-weight: 600; letter-spacing: .07em;
   text-transform: uppercase; color: var(--muted);
@@ -829,6 +895,8 @@ footer {
   font-size: 11px; color: var(--muted);
 }
 footer .spacer { margin-left: auto; }
+footer a { color: var(--muted); text-decoration: none; border-bottom: 1px solid var(--rule-strong); }
+footer a:hover { color: var(--ink); border-color: var(--ink); }
 @media (max-width: 1000px) {
   .tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .tile:nth-child(4) { border-left: 0; padding-left: 28px; }
@@ -857,59 +925,70 @@ footer .spacer { margin-left: auto; }
   </div>
 </header>
 
-<div class="tiles figure" id="tiles"></div>
-
 <div class="controls">
+  <nav class="tabs" role="tablist">
+    <button id="tab-overview" class="tab active" role="tab" aria-selected="true" onclick="showView('overview')">Overview</button>
+    <button id="tab-services" class="tab" role="tab" aria-selected="false" onclick="showView('services')">Services<span class="count" id="tab-count"></span></button>
+  </nav>
+  <span class="spacer"></span>
   <button id="btn-start" onclick="togglePinger()">Start pinger</button>
   <button id="btn-stop" onclick="togglePinger()" disabled>Stop pinger</button>
-  <span class="spacer note"><a href="/api/summary">summary</a> · <a href="/api/cycles">cycles</a> · <a href="/api/urls">services</a></span>
 </div>
 
-<section>
-  <div class="sec-head">
-    <h2>Services alive per cycle</h2>
-    <span class="spacer note" id="chart-note"></span>
-    <button id="btn-window" onclick="toggleWindow()">all history</button>
-  </div>
-  <div class="chart-wrap">
-    <canvas id="chart"></canvas>
-    <div id="chart-tip"></div>
-  </div>
-</section>
+<div id="view-overview">
+  <div class="tiles figure" id="tiles"></div>
 
-<section>
-  <div class="sec-head">
-    <h2>Tracked services</h2>
-    <span class="spacer note" id="table-count"></span>
-  </div>
-  <div class="tbar">
-    <input type="text" id="search" placeholder="filter by address" spellcheck="false">
-    <span class="note">page <span id="page-info">1</span> / <span id="page-total">1</span></span>
-  </div>
-  <table>
-    <colgroup>
-      <col><col style="width:150px"><col style="width:150px">
-      <col style="width:84px"><col style="width:84px"><col style="width:110px">
-    </colgroup>
-    <thead><tr>
-      <th data-col="url" onclick="sort('url')">Address <span class="arrow"></span></th>
-      <th data-col="first_seen" onclick="sort('first_seen')">First seen <span class="arrow"></span></th>
-      <th data-col="last_alive" onclick="sort('last_alive')">Last alive <span class="arrow"></span></th>
-      <th class="n" data-col="uptime" onclick="sort('uptime')">Uptime <span class="arrow"></span></th>
-      <th class="n" data-col="total_pings" onclick="sort('total_pings')">Pings <span class="arrow"></span></th>
-      <th>Status</th>
-    </tr></thead>
-    <tbody id="url-body"></tbody>
-  </table>
-  <div class="pager">
-    <button id="btn-prev" onclick="changePage(-1)">Prev</button>
-    <button id="btn-next" onclick="changePage(1)">Next</button>
-    <span class="range" id="page-range"></span>
-  </div>
-</section>
+  <section>
+    <div class="sec-head">
+      <h2>Services alive per cycle</h2>
+      <span class="spacer note" id="chart-note"></span>
+      <button id="btn-window" onclick="toggleWindow()">all history</button>
+    </div>
+    <div class="chart-wrap">
+      <canvas id="chart"></canvas>
+      <div id="chart-tip"></div>
+    </div>
+  </section>
+</div>
+
+<div id="view-services" hidden>
+  <section>
+    <div class="sec-head">
+      <h2>Tracked services</h2>
+      <span class="spacer note" id="table-count"></span>
+    </div>
+    <div class="tbar">
+      <input type="text" id="search" placeholder="filter by address" spellcheck="false">
+      <span class="note">page <span id="page-info">1</span> / <span id="page-total">1</span></span>
+    </div>
+    <div class="table-wrap">
+    <table>
+      <colgroup>
+        <col><col style="width:150px"><col style="width:150px">
+        <col style="width:84px"><col style="width:84px"><col style="width:110px">
+      </colgroup>
+      <thead><tr>
+        <th data-col="url" onclick="sort('url')">Address <span class="arrow"></span></th>
+        <th data-col="first_seen" onclick="sort('first_seen')">First seen <span class="arrow"></span></th>
+        <th data-col="last_alive" onclick="sort('last_alive')">Last alive <span class="arrow"></span></th>
+        <th class="n" data-col="uptime" onclick="sort('uptime')">Uptime <span class="arrow"></span></th>
+        <th class="n" data-col="total_pings" onclick="sort('total_pings')">Pings <span class="arrow"></span></th>
+        <th>Status</th>
+      </tr></thead>
+      <tbody id="url-body"></tbody>
+    </table>
+    </div>
+    <div class="pager">
+      <button id="btn-prev" onclick="changePage(-1)">Prev</button>
+      <button id="btn-next" onclick="changePage(1)">Next</button>
+      <span class="range" id="page-range"></span>
+    </div>
+  </section>
+</div>
 
 <footer>
   <span>Onion Churn Tracker · local instance</span>
+  <span><a href="/api/summary">summary</a> · <a href="/api/cycles">cycles</a> · <a href="/api/urls">services</a></span>
   <span class="spacer">SQLite data · Tor SOCKS5 127.0.0.1:9050</span>
 </footer>
 
@@ -919,8 +998,22 @@ const MONO = '10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
 const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 let state = {
   page:1, pageSize:50, search:'', sort:'url', dir:'asc', totalPages:1,
-  chartAll:false, cycles:null, chartPoints:[], hoverIndex:null
+  chartAll:false, cycles:null, chartPoints:[], hoverIndex:null, view:'overview'
 };
+
+function showView(name){
+  state.view = name;
+  document.getElementById('view-overview').hidden = name !== 'overview';
+  document.getElementById('view-services').hidden = name !== 'services';
+  for(const v of ['overview', 'services']){
+    const tab = document.getElementById('tab-' + v);
+    const on = v === name;
+    tab.classList.toggle('active', on);
+    tab.setAttribute('aria-selected', on ? 'true' : 'false');
+  }
+  if(name === 'overview') requestAnimationFrame(drawChart);
+  try { history.replaceState(null, '', name === 'overview' ? location.pathname : '#' + name); } catch(e) {}
+}
 const runningSpan = document.getElementById('pinger-running');
 const btnStart = document.getElementById('btn-start');
 const btnStop = document.getElementById('btn-stop');
@@ -969,6 +1062,7 @@ function drawChart(){
   const ctx = canvas.getContext('2d');
   const dpr = window.devicePixelRatio || 1;
   const rect = canvas.getBoundingClientRect();
+  if(rect.width < 10 || rect.height < 10) return;
   canvas.width = rect.width * dpr; canvas.height = rect.height * dpr;
   ctx.scale(dpr, dpr);
   const w = rect.width, h = rect.height;
@@ -1192,6 +1286,7 @@ async function loadUrls(){
   const end = Math.min(state.page * state.pageSize, d.total);
   document.getElementById('page-range').textContent = `${start}–${end} of ${d.total}`;
   document.getElementById('table-count').textContent = `${d.total} service${d.total === 1 ? '' : 's'}`;
+  document.getElementById('tab-count').textContent = d.total;
   document.querySelectorAll('th[data-col]').forEach(th => {
     const active = th.dataset.col === state.sort;
     th.classList.toggle('sorted', active);
@@ -1223,8 +1318,12 @@ function toggleWindow(){
 function changePage(delta){ state.page = Math.min(Math.max(1, state.page + delta), state.totalPages); loadUrls(); }
 function sort(col){ if(state.sort === col) state.dir = state.dir === 'asc' ? 'desc' : 'asc'; else { state.sort = col; state.dir = 'asc'; } state.page = 1; loadUrls(); }
 document.getElementById('search').addEventListener('input', (e) => { state.search = e.target.value; state.page = 1; loadUrls(); });
-window.addEventListener('resize', () => drawChart());
+window.addEventListener('resize', () => { if(state.view === 'overview') drawChart(); });
 setInterval(() => { loadSummary(); loadCycles(); loadUrls(); loadPinger(); }, 8000);
+if(location.hash === '#services') showView('services');
+if('serviceWorker' in navigator){
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
+}
 load();
 </script>
 </body>

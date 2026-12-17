@@ -86,6 +86,13 @@ background pinger immediately and repeats cycles every 6 hours. Use the
 dashboard’s **Stop pinger** and **Start pinger** buttons to control it. Stop the
 server with `Ctrl+C`.
 
+The dashboard has two tabs: **Overview** (summary tiles and the alive-over-time
+chart) and **Services** (the searchable, sortable service table). The app is
+installable as a local app: in Chrome or Chromium, use **Install Onion Churn
+Tracker** from the address bar or menu. It then opens in its own window.
+The app stays local on `127.0.0.1`. Do not deploy it to a public server: it
+reads a local SQLite database and has no login.
+
 Set a different cycle interval in seconds, or run the dashboard without starting
 the pinger automatically:
 
