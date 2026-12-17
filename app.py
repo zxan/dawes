@@ -672,29 +672,27 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
 <title>Onion Churn Tracker</title>
 <style>
 :root {
-  --ink: #111;
+  --ink: #141414;
   --muted: #666;
-  --rule: #e3e3e3;
+  --faint: #999;
+  --rule: #e3e3e0;
+  --rule-strong: #c9c9c4;
+  --panel: #f7f7f5;
+  --paper: #fff;
   --accent: #a63224;
+  --accent-soft: #f4e9e7;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
 }
 * { box-sizing: border-box; }
 body {
-  font-family: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  margin: 0; background: #fff; color: var(--ink);
+  font-family: var(--sans);
+  margin: 0; background: var(--paper); color: var(--ink);
   font-size: 13px; line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
 }
+a { color: inherit; }
 .figure { font-variant-numeric: tabular-nums; }
-header {
-  display: flex; align-items: baseline; gap: 16px;
-  padding: 14px 24px 12px; border-bottom: 1px solid var(--rule);
-}
-header h1 { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: .01em; }
-header .meta {
-  margin-left: auto; font-size: 11px; color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
-header .meta b { font-weight: 500; color: var(--ink); }
 .synthetic-banner {
   position: sticky; top: 0; z-index: 20;
   background: var(--accent); color: #fff;
@@ -702,74 +700,160 @@ header .meta b { font-weight: 500; color: var(--ink); }
   text-align: center; padding: 7px 24px;
   border-bottom: 1px solid var(--accent);
 }
-button {
-  font: inherit; font-size: 11px; color: var(--ink);
-  background: #fff; border: 1px solid var(--rule); padding: 3px 9px; cursor: pointer;
+header {
+  display: flex; align-items: flex-end; justify-content: space-between;
+  gap: 24px; padding: 20px 28px 18px; border-bottom: 1px solid var(--rule);
+  flex-wrap: wrap;
 }
-button:hover:not(:disabled) { border-color: var(--muted); }
-button:disabled { color: #aaa; cursor: not-allowed; }
-button.active { border-color: var(--ink); }
-.controls { display: flex; align-items: center; gap: 8px; padding: 10px 24px; }
-.controls .spacer { margin-left: auto; }
+.brand .kicker {
+  font-size: 10px; letter-spacing: .1em; text-transform: uppercase;
+  color: var(--muted); margin-bottom: 6px;
+}
+.brand h1 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -.01em; }
+.meta { display: flex; gap: 26px; flex-wrap: wrap; }
+.meta-item { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.meta-item .k {
+  font-size: 9px; letter-spacing: .09em; text-transform: uppercase; color: var(--faint);
+}
+.meta-item b, .meta-item span {
+  font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.meta-item b { font-weight: 600; }
 
 /* Tiles: one row, label above figure, hairline rules between. */
-.tiles { display: flex; padding: 0 24px; border-bottom: 1px solid var(--rule); }
-.tile { padding: 14px 24px 16px; flex: 0 0 auto; min-width: 128px; }
-.tile + .tile { border-left: 1px solid var(--rule); }
-.tile:first-child { padding-left: 0; }
+.tiles {
+  display: grid; grid-template-columns: repeat(6, minmax(0, 1fr));
+  border-bottom: 1px solid var(--rule);
+}
+.tile { padding: 16px 24px 18px; border-left: 1px solid var(--rule); min-width: 0; }
+.tile:first-child { border-left: 0; padding-left: 28px; }
 .tile .l {
-  font-size: 10px; letter-spacing: .07em; text-transform: uppercase;
-  color: var(--muted); margin-bottom: 4px; white-space: nowrap;
+  font-size: 10px; letter-spacing: .08em; text-transform: uppercase;
+  color: var(--muted); margin-bottom: 6px; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis;
 }
 .tile .v {
-  font-size: 30px; font-weight: 400; letter-spacing: -.01em; line-height: 1.05;
+  font-size: 28px; font-weight: 500; letter-spacing: -.02em; line-height: 1.05;
   font-variant-numeric: tabular-nums;
 }
-
-section { padding: 18px 24px 24px; }
-section + section { border-top: 1px solid var(--rule); }
-h2 {
-  font-size: 11px; font-weight: 600; letter-spacing: .07em; text-transform: uppercase;
-  color: var(--muted); margin: 0 0 10px; display: flex; align-items: center; gap: 10px;
+.tile .s {
+  margin-top: 4px; font-size: 11px; color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
-canvas { width: 100%; height: 280px; display: block; }
+.tile.accent .v { color: var(--accent); }
+
+.controls {
+  display: flex; align-items: center; gap: 8px; padding: 10px 28px;
+  border-bottom: 1px solid var(--rule); background: var(--panel);
+}
+.controls .spacer { margin-left: auto; }
+button {
+  font: inherit; font-size: 11px; font-weight: 500; letter-spacing: .02em;
+  color: var(--ink); background: var(--paper);
+  border: 1px solid var(--rule-strong); padding: 5px 12px; cursor: pointer;
+  border-radius: 0;
+}
+button:hover:not(:disabled) { border-color: var(--ink); }
+button:focus-visible, input:focus-visible, a:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 1px;
+}
+button:disabled { color: #aaa; border-color: var(--rule); cursor: not-allowed; }
+button.active { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+
+section { padding: 20px 28px 26px; }
+section + section { border-top: 1px solid var(--rule); }
+.sec-head { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+.sec-head .spacer { margin-left: auto; }
+h2 {
+  font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase;
+  color: var(--ink); margin: 0;
+}
+.chart-wrap { position: relative; }
+canvas { width: 100%; height: 300px; display: block; }
+#chart-tip {
+  position: absolute; display: none; pointer-events: none; z-index: 5;
+  background: var(--ink); color: var(--paper); border: 1px solid var(--ink);
+  font-family: var(--mono); font-size: 10px; line-height: 1.5;
+  padding: 6px 8px; white-space: nowrap;
+}
+#chart-tip .t { color: #cfcfc9; }
+
+.tbar { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
+input[type=text] {
+  font: inherit; font-size: 11px; font-family: var(--mono);
+  border: 1px solid var(--rule-strong); padding: 6px 9px; width: 320px;
+  max-width: 100%; color: var(--ink); background: var(--paper); border-radius: 0;
+}
+input[type=text]::placeholder { color: var(--faint); }
+.note { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.note a { color: var(--muted); text-decoration: none; border-bottom: 1px solid var(--rule-strong); }
+.note a:hover { color: var(--ink); border-color: var(--ink); }
+.note.spacer { margin-left: auto; }
 
 table { width: 100%; border-collapse: collapse; font-size: 12px; table-layout: fixed; }
 th {
-  text-align: left; font-size: 10px; font-weight: 600; letter-spacing: .06em;
+  text-align: left; font-size: 10px; font-weight: 600; letter-spacing: .07em;
   text-transform: uppercase; color: var(--muted);
-  padding: 0 10px 6px 0; border-bottom: 1px solid var(--rule); cursor: pointer;
-  white-space: nowrap;
+  padding: 0 10px 8px 0; border-bottom: 1px solid var(--rule-strong);
+  cursor: pointer; white-space: nowrap; user-select: none;
 }
 th:hover { color: var(--ink); }
+th.sorted { color: var(--ink); }
+th .arrow { display: inline-block; width: 8px; color: var(--accent); }
 td {
-  padding: 5px 10px 5px 0; border-bottom: 1px solid var(--rule);
+  padding: 6px 10px 6px 0; border-bottom: 1px solid var(--rule);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+tbody tr:hover td { background: #fafaf8; }
 td.u { font-family: var(--mono); font-size: 11px; }
 td.u a { color: var(--ink); text-decoration: none; }
 td.u a:hover { text-decoration: underline; }
 th.n, td.n { text-align: right; font-variant-numeric: tabular-nums; }
 .dot { display: inline-block; width: 6px; height: 6px; margin-right: 6px; vertical-align: 1px; }
 .dot.alive { background: var(--accent); }
-.dot.dead { background: #c9c9c9; }
-.dot.unknown { background: #fff; border: 1px solid #c9c9c9; }
-.tbar { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
-input[type=text] {
-  font: inherit; font-size: 11px; font-family: var(--mono);
-  border: 1px solid var(--rule); padding: 4px 8px; width: 300px; color: var(--ink);
+.dot.dead { background: #c9c9c4; }
+.dot.unknown { background: var(--paper); border: 1px solid #c9c9c4; }
+.status {
+  display: inline-block; font-size: 10px; letter-spacing: .06em; text-transform: uppercase;
+  padding: 1px 5px; border: 1px solid var(--rule-strong); color: var(--muted);
 }
-input[type=text]:focus { outline: none; border-color: var(--muted); }
-.note { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.pager { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
+.status.alive { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.status.unknown { border-style: dashed; color: var(--faint); }
+.pager { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+.pager .range {
+  color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; margin-left: 4px;
+}
+footer {
+  display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+  padding: 14px 28px 20px; border-top: 1px solid var(--rule);
+  font-size: 11px; color: var(--muted);
+}
+footer .spacer { margin-left: auto; }
+@media (max-width: 1000px) {
+  .tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .tile:nth-child(4) { border-left: 0; padding-left: 28px; }
+  .tile:nth-child(n+4) { border-top: 1px solid var(--rule); }
+}
+@media (max-width: 640px) {
+  header, .controls, section, footer { padding-left: 16px; padding-right: 16px; }
+  .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .tile, .tile:first-child, .tile:nth-child(4) { padding-left: 16px; }
+  .tile:nth-child(odd) { border-left: 0; }
+  .tile:nth-child(n+3) { border-top: 1px solid var(--rule); }
+}
 </style>
 <body>
 <!--BANNER-->
 <header>
-  <h1>Onion Churn Tracker</h1>
+  <div class="brand">
+    <div class="kicker">Tor network measurement · local dashboard</div>
+    <h1>Onion Churn Tracker</h1>
+  </div>
   <div class="meta">
-    database <b id="db-name"><!--DBNAME--></b> &nbsp;·&nbsp; pinger <b id="pinger-running">stopped</b>
-    &nbsp;·&nbsp; <span id="last-cycle">—</span>
+    <div class="meta-item"><span class="k">Database</span><b id="db-name"><!--DBNAME--></b></div>
+    <div class="meta-item"><span class="k">Pinger</span><b id="pinger-running">stopped</b></div>
+    <div class="meta-item"><span class="k">Last cycle</span><span id="last-cycle">—</span></div>
+    <div class="meta-item"><span class="k">Refreshed</span><span id="updated">—</span></div>
   </div>
 </header>
 
@@ -778,34 +862,41 @@ input[type=text]:focus { outline: none; border-color: var(--muted); }
 <div class="controls">
   <button id="btn-start" onclick="togglePinger()">Start pinger</button>
   <button id="btn-stop" onclick="togglePinger()" disabled>Stop pinger</button>
-  <span class="spacer note"><a href="/api/summary">summary</a> · <a href="/api/cycles">cycles</a></span>
+  <span class="spacer note"><a href="/api/summary">summary</a> · <a href="/api/cycles">cycles</a> · <a href="/api/urls">services</a></span>
 </div>
 
 <section>
-  <h2>Services alive per cycle
+  <div class="sec-head">
+    <h2>Services alive per cycle</h2>
+    <span class="spacer note" id="chart-note"></span>
     <button id="btn-window" onclick="toggleWindow()">all history</button>
-  </h2>
-  <canvas id="chart"></canvas>
+  </div>
+  <div class="chart-wrap">
+    <canvas id="chart"></canvas>
+    <div id="chart-tip"></div>
+  </div>
 </section>
 
 <section>
-  <h2>Services</h2>
+  <div class="sec-head">
+    <h2>Tracked services</h2>
+    <span class="spacer note" id="table-count"></span>
+  </div>
   <div class="tbar">
     <input type="text" id="search" placeholder="filter by address" spellcheck="false">
     <span class="note">page <span id="page-info">1</span> / <span id="page-total">1</span></span>
-    <span class="note spacer">sorted by <span id="sort-info">url</span></span>
   </div>
   <table>
     <colgroup>
       <col><col style="width:150px"><col style="width:150px">
-      <col style="width:84px"><col style="width:84px"><col style="width:96px">
+      <col style="width:84px"><col style="width:84px"><col style="width:110px">
     </colgroup>
     <thead><tr>
-      <th onclick="sort('url')">Address</th>
-      <th onclick="sort('first_seen')">First seen</th>
-      <th onclick="sort('last_alive')">Last alive</th>
-      <th class="n" onclick="sort('uptime')">Uptime</th>
-      <th class="n" onclick="sort('total_pings')">Pings</th>
+      <th data-col="url" onclick="sort('url')">Address <span class="arrow"></span></th>
+      <th data-col="first_seen" onclick="sort('first_seen')">First seen <span class="arrow"></span></th>
+      <th data-col="last_alive" onclick="sort('last_alive')">Last alive <span class="arrow"></span></th>
+      <th class="n" data-col="uptime" onclick="sort('uptime')">Uptime <span class="arrow"></span></th>
+      <th class="n" data-col="total_pings" onclick="sort('total_pings')">Pings <span class="arrow"></span></th>
       <th>Status</th>
     </tr></thead>
     <tbody id="url-body"></tbody>
@@ -813,17 +904,28 @@ input[type=text]:focus { outline: none; border-color: var(--muted); }
   <div class="pager">
     <button id="btn-prev" onclick="changePage(-1)">Prev</button>
     <button id="btn-next" onclick="changePage(1)">Next</button>
+    <span class="range" id="page-range"></span>
   </div>
 </section>
 
+<footer>
+  <span>Onion Churn Tracker · local instance</span>
+  <span class="spacer">SQLite data · Tor SOCKS5 127.0.0.1:9050</span>
+</footer>
+
 <script>
-const INK = '#111', MUTED = '#666', RULE = '#e3e3e3', ACCENT = '#a63224';
+const INK = '#141414', MUTED = '#666', RULE = '#e3e3e0', ACCENT = '#a63224';
 const MONO = '10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
 const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-let state = { page:1, pageSize:50, search:'', sort:'url', dir:'asc', totalPages:1, chartAll:false };
+let state = {
+  page:1, pageSize:50, search:'', sort:'url', dir:'asc', totalPages:1,
+  chartAll:false, cycles:null, chartPoints:[], hoverIndex:null
+};
 const runningSpan = document.getElementById('pinger-running');
 const btnStart = document.getElementById('btn-start');
 const btnStop = document.getElementById('btn-stop');
+const tip = document.getElementById('chart-tip');
+const canvas = document.getElementById('chart');
 
 async function load(){
   await Promise.all([loadSummary(), loadCycles(), loadUrls(), loadPinger()]);
@@ -836,32 +938,48 @@ function stamp(iso){
   return `${MONTHS[d.getMonth()]} ${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
 
+function pct(v){ return (typeof v === 'number' ? v.toFixed(1) : '0.0') + '%'; }
 async function loadSummary(){
   const r = await fetch('/api/summary'); const d = await r.json();
   document.getElementById('tiles').innerHTML = `
-    <div class="tile"><div class="l">Services tracked</div><div class="v">${d.total}</div></div>
-    <div class="tile"><div class="l">Alive in last cycle</div><div class="v">${d.current_alive}</div></div>
-    <div class="tile"><div class="l">Never responded</div><div class="v">${d.never_alive}</div></div>
-    <div class="tile"><div class="l">Churned</div><div class="v">${d.churned_now}</div></div>
-    <div class="tile"><div class="l">Completed cycles</div><div class="v">${d.completed_cycles}</div></div>
+    <div class="tile"><div class="l">Services tracked</div><div class="v">${d.total}</div><div class="s">first seen in crawl or ping</div></div>
+    <div class="tile accent"><div class="l">Alive in last cycle</div><div class="v">${d.current_alive}</div><div class="s">${pct(d.total ? d.current_alive / d.total * 100 : 0)} of tracked</div></div>
+    <div class="tile"><div class="l">Ever alive</div><div class="v">${d.ever_alive}</div><div class="s">${pct(d.ever_alive_pct)} of tracked</div></div>
+    <div class="tile"><div class="l">Never responded</div><div class="v">${d.never_alive}</div><div class="s">${pct(d.never_alive_pct)} of tracked</div></div>
+    <div class="tile"><div class="l">Churned</div><div class="v">${d.churned_now}</div><div class="s">${pct(d.churned_now_pct)} dead after being alive</div></div>
+    <div class="tile"><div class="l">Completed cycles</div><div class="v">${d.completed_cycles}</div><div class="s">${d.aborted_cycles} aborted gap${d.aborted_cycles === 1 ? '' : 's'}</div></div>
   `;
   const lc = document.getElementById('last-cycle');
   lc.textContent = d.last_cycle
-    ? `last cycle ${stamp(d.last_cycle.started_at)} ${d.last_cycle.status}`
+    ? `${stamp(d.last_cycle.started_at)} · ${d.last_cycle.status}`
     : 'no cycles yet';
+  document.getElementById('updated').textContent = stamp(new Date().toISOString());
 }
 
 async function loadCycles(){
-  const r = await fetch('/api/cycles'); const cycles = await r.json();
-  const canvas = document.getElementById('chart'); const ctx = canvas.getContext('2d');
+  const r = await fetch('/api/cycles');
+  state.cycles = await r.json();
+  drawChart();
+}
+
+function hideTip(){ tip.style.display = 'none'; }
+
+function drawChart(){
+  const cycles = state.cycles || [];
+  const ctx = canvas.getContext('2d');
   const dpr = window.devicePixelRatio || 1;
   const rect = canvas.getBoundingClientRect();
   canvas.width = rect.width * dpr; canvas.height = rect.height * dpr;
   ctx.scale(dpr, dpr);
   const w = rect.width, h = rect.height;
-  const padL = 54, padR = 14, padT = 14, padB = 34;
+  const padL = 54, padR = 14, padT = 16, padB = 34;
   ctx.clearRect(0, 0, w, h);
-  const message = (text) => { ctx.fillStyle = MUTED; ctx.font = MONO; ctx.fillText(text, padL, h/2); };
+  state.chartPoints = [];
+  const message = (text) => {
+    ctx.fillStyle = MUTED; ctx.font = MONO; ctx.fillText(text, padL, h/2);
+    document.getElementById('chart-note').textContent = '';
+    hideTip();
+  };
   if(!cycles.length){ message('no cycles yet'); return; }
 
   const startedAt = (c) => Date.parse(c.started_at);
@@ -870,6 +988,10 @@ async function loadCycles(){
   // collapses into one break instead of eating most of the x-axis.
   const series = state.chartAll ? cycles : completedAll;
   if(!series.length){ message('no completed cycles yet'); return; }
+  const hidden = cycles.length - completedAll.length;
+  document.getElementById('chart-note').textContent = state.chartAll
+    ? `${completedAll.length} completed · ${hidden} aborted`
+    : (hidden ? `${hidden} aborted cycle${hidden === 1 ? '' : 's'} hidden` : 'completed cycles only');
 
   // Median gap over completed cycles, used to spot unobserved stretches.
   const deltas = [];
@@ -946,9 +1068,20 @@ async function loadCycles(){
 
   series.forEach((c, i) => {
     if(c.status !== 'completed') return;
+    const px = xScale(i), py = yScale(c.alive);
+    state.chartPoints.push({ x: px, y: py, i });
     ctx.fillStyle = ACCENT;
-    ctx.beginPath(); ctx.arc(xScale(i), yScale(c.alive), 1.75, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(px, py, 1.75, 0, Math.PI*2); ctx.fill();
   });
+  if(state.hoverIndex != null){
+    const hp = state.chartPoints.find(p => p.i === state.hoverIndex);
+    if(hp){
+      ctx.strokeStyle = ACCENT; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.arc(hp.x, hp.y, 4.5, 0, Math.PI*2); ctx.stroke();
+      ctx.beginPath(); ctx.arc(hp.x, hp.y, 1.75, 0, Math.PI*2);
+      ctx.fillStyle = ACCENT; ctx.fill();
+    }
+  }
 
   ctx.font = MONO; ctx.fillStyle = MUTED; ctx.textAlign = 'left';
   breakMarks.forEach(m => ctx.fillText(m.label, m.x + 4, padT + 10));
@@ -960,15 +1093,47 @@ async function loadCycles(){
   const maxTicks = Math.max(2, Math.floor((w - padL - padR) / 92));
   const step = Math.max(1, Math.ceil(series.length / maxTicks));
   ctx.fillStyle = MUTED; ctx.textAlign = 'center';
+  let lastLabel = '';
   for(let i = 0; i < series.length; i += step){
+    const label = stamp(series[i].started_at);
+    if(label === lastLabel) continue;
+    lastLabel = label;
     const x = Math.min(Math.max(xScale(i), padL + 26), w - padR - 26);
-    ctx.fillText(stamp(series[i].started_at), x, h - padB + 15);
-  }
-  if(!state.chartAll && completedAll.length < cycles.length){
-    ctx.textAlign = 'right';
-    ctx.fillText(`${cycles.length - completedAll.length} aborted cycles hidden`, w - padR, h - 6);
+    ctx.fillText(label, x, h - padB + 15);
   }
 }
+
+canvas.addEventListener('mousemove', (e) => {
+  const rect = canvas.getBoundingClientRect();
+  const x = e.clientX - rect.left, y = e.clientY - rect.top;
+  let best = null, bestDist = 22 * 22;
+  for(const p of state.chartPoints){
+    const d = (p.x - x) ** 2 + (p.y - y) ** 2;
+    if(d < bestDist){ bestDist = d; best = p; }
+  }
+  if(!best){
+    if(state.hoverIndex != null){ state.hoverIndex = null; drawChart(); }
+    hideTip();
+    return;
+  }
+  if(state.hoverIndex !== best.i){ state.hoverIndex = best.i; drawChart(); }
+  const c = state.chartPoints.find(p => p.i === best.i);
+  const live = state.chartAll ? state.cycles : state.cycles.filter(item => item.status === 'completed');
+  const row = live[best.i];
+  if(!row){ hideTip(); return; }
+  tip.innerHTML = `<div class="t">${stamp(row.started_at)}</div>`
+    + `<div>${row.alive} / ${row.total} alive (${pct(row.total ? row.alive / row.total * 100 : 0)})</div>`;
+  tip.style.display = 'block';
+  const wrapW = canvas.parentElement.clientWidth;
+  let left = c.x + 12;
+  if(left + tip.offsetWidth > wrapW - 4) left = c.x - tip.offsetWidth - 12;
+  tip.style.left = Math.max(4, left) + 'px';
+  tip.style.top = Math.max(0, c.y - tip.offsetHeight - 10) + 'px';
+});
+canvas.addEventListener('mouseleave', () => {
+  if(state.hoverIndex != null){ state.hoverIndex = null; drawChart(); }
+  hideTip();
+});
 
 async function loadUrls(){
   const r = await fetch(`/api/urls?page=${state.page}&page_size=${state.pageSize}&search=${encodeURIComponent(state.search)}&sort=${state.sort}&direction=${state.dir}`);
@@ -1009,10 +1174,11 @@ async function loadUrls(){
     pings.textContent = `${it.alive_pings}/${it.total_pings}`;
 
     const current = document.createElement('td');
-    const dot = document.createElement('span');
-    dot.className = 'dot ' + (it.current_status === 'alive' ? 'alive'
+    const badge = document.createElement('span');
+    badge.className = 'status ' + (it.current_status === 'alive' ? 'alive'
       : it.current_status === 'dead' ? 'dead' : 'unknown');
-    current.append(dot, document.createTextNode(it.current_status));
+    badge.textContent = it.current_status;
+    current.append(badge);
 
     row.append(urlCell, firstSeen, lastAlive, uptime, pings, current);
     body.append(row);
@@ -1022,7 +1188,15 @@ async function loadUrls(){
   document.getElementById('page-total').textContent = state.totalPages;
   document.getElementById('btn-prev').disabled = state.page <= 1;
   document.getElementById('btn-next').disabled = state.page >= state.totalPages;
-  document.getElementById('sort-info').textContent = state.sort + (state.dir === 'desc' ? ' desc' : ' asc');
+  const start = d.total ? (state.page - 1) * state.pageSize + 1 : 0;
+  const end = Math.min(state.page * state.pageSize, d.total);
+  document.getElementById('page-range').textContent = `${start}–${end} of ${d.total}`;
+  document.getElementById('table-count').textContent = `${d.total} service${d.total === 1 ? '' : 's'}`;
+  document.querySelectorAll('th[data-col]').forEach(th => {
+    const active = th.dataset.col === state.sort;
+    th.classList.toggle('sorted', active);
+    th.querySelector('.arrow').textContent = active ? (state.dir === 'asc' ? '↑' : '↓') : '';
+  });
 }
 
 async function loadPinger(){
@@ -1039,15 +1213,17 @@ async function togglePinger(){
 function pingerRunning(){ return runningSpan.textContent === 'running'; }
 function toggleWindow(){
   state.chartAll = !state.chartAll;
+  state.hoverIndex = null;
+  hideTip();
   const b = document.getElementById('btn-window');
   b.textContent = state.chartAll ? 'completed only' : 'all history';
   b.classList.toggle('active', state.chartAll);
-  loadCycles();
+  drawChart();
 }
 function changePage(delta){ state.page = Math.min(Math.max(1, state.page + delta), state.totalPages); loadUrls(); }
 function sort(col){ if(state.sort === col) state.dir = state.dir === 'asc' ? 'desc' : 'asc'; else { state.sort = col; state.dir = 'asc'; } state.page = 1; loadUrls(); }
 document.getElementById('search').addEventListener('input', (e) => { state.search = e.target.value; state.page = 1; loadUrls(); });
-window.addEventListener('resize', () => loadCycles());
+window.addEventListener('resize', () => drawChart());
 setInterval(() => { loadSummary(); loadCycles(); loadUrls(); loadPinger(); }, 8000);
 load();
 </script>
