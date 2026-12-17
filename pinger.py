@@ -2,7 +2,7 @@ import argparse
 import logging
 import signal
 import threading
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -71,7 +71,8 @@ def _abort_cycle(connection, cycle_id, alive=0):
     connection.commit()
 
 
-def run_cycle(connection, urls, proxy=DEFAULT_PROXY, timeout=TIMEOUT, workers=8):
+def run_cycle(connection, urls, proxy=DEFAULT_PROXY, timeout=TIMEOUT, workers=8,
+              stop_event=None):
     cycle_id = _start_cycle(connection, len(urls))
     healthy, message = check_tor(proxy, min(timeout, 20))
     logging.info(message)
@@ -83,10 +84,18 @@ def run_cycle(connection, urls, proxy=DEFAULT_PROXY, timeout=TIMEOUT, workers=8)
     observed_at = utc_now()
     alive = 0
     completed = 0
+    executor = ThreadPoolExecutor(max_workers=workers)
+    futures = {}
     try:
-        with ThreadPoolExecutor(max_workers=workers) as executor:
-            futures = {executor.submit(ping, url, proxy, timeout): url for url in urls}
-            for future in as_completed(futures):
+        futures = {executor.submit(ping, url, proxy, timeout): url for url in urls}
+        pending = set(futures)
+        stopped = False
+        while pending:
+            if stop_event is not None and stop_event.is_set():
+                stopped = True
+                break
+            done, pending = wait(pending, timeout=0.25, return_when=FIRST_COMPLETED)
+            for future in done:
                 url = futures[future]
                 status, status_code = future.result()
                 alive += status == "alive"
@@ -101,6 +110,16 @@ def run_cycle(connection, urls, proxy=DEFAULT_PROXY, timeout=TIMEOUT, workers=8)
                 if completed % 100 == 0:
                     connection.commit()
                     logging.info("Cycle %d: %d/%d complete", cycle_id, completed, len(urls))
+        if stopped:
+            # Stop was requested: drop queued pings and record an aborted gap.
+            for future in futures:
+                future.cancel()
+            executor.shutdown(wait=False, cancel_futures=True)
+            _abort_cycle(connection, cycle_id, alive)
+            logging.info("Cycle %d aborted by stop request after %d/%d pings",
+                         cycle_id, completed, len(urls))
+            return False
+        executor.shutdown(wait=True)
         connection.execute(
             """
             UPDATE cycles
@@ -114,6 +133,9 @@ def run_cycle(connection, urls, proxy=DEFAULT_PROXY, timeout=TIMEOUT, workers=8)
         logging.info("Cycle %d completed: %d alive / %d dead", cycle_id, alive, len(urls) - alive)
         return True
     except BaseException:
+        for future in futures:
+            future.cancel()
+        executor.shutdown(wait=False, cancel_futures=True)
         _abort_cycle(connection, cycle_id, alive)
         logging.exception("Cycle %d aborted after %d/%d pings", cycle_id, completed, len(urls))
         raise

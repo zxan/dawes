@@ -36,6 +36,90 @@ _live_interval = DEFAULT_INTERVAL
 app = FastAPI(title=APP_TITLE)
 
 
+_READABLE_API = {
+    "/api/summary": "Summary",
+    "/api/cycles": "Cycles",
+    "/api/urls": "Services",
+    "/api/graph": "Link graph",
+}
+
+_API_PAGE = """<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__ · Onion Churn Tracker</title>
+<style>
+  body { margin: 0; background: #101113; color: #edebe5;
+    font: 13px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { display: flex; align-items: center; gap: 16px; padding: 16px 24px;
+    border-bottom: 1px solid #272a2e; background: #17191c; }
+  header h1 { margin: 0; font-family: Georgia, "Times New Roman", serif;
+    font-size: 19px; font-weight: 600; }
+  header .sub { font-family: ui-monospace, Menlo, Consolas, monospace;
+    font-size: 10px; letter-spacing: .1em; text-transform: uppercase; color: #96978f; }
+  header .spacer { margin-left: auto; }
+  a { color: #edebe5; text-decoration: none;
+    border-bottom: 1px solid #3d4146; }
+  a:hover { color: #d9503a; border-color: #d9503a; }
+  .back { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11px;
+    letter-spacing: .04em; }
+  main { padding: 20px 24px 32px; }
+  pre { margin: 0; padding: 16px; background: #17191c; border: 1px solid #272a2e;
+    font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    color: #d6d4cd; overflow-x: auto; white-space: pre; }
+  .hint { margin-top: 10px; font-size: 11px; color: #96978f; }
+</style>
+<body>
+<header>
+  <h1>__TITLE__</h1>
+  <span class="sub">Onion Churn Tracker · API data</span>
+  <span class="spacer"></span>
+  <a class="back" href="/">← Back to dashboard</a>
+</header>
+<main>
+<pre>__BODY__</pre>
+<p class="hint">Raw JSON: <a href="__PATH__?raw=1">__PATH__?raw=1</a></p>
+</main>
+</body>
+</html>
+"""
+
+
+def _api_page_html(title, path, payload):
+    try:
+        pretty = json.dumps(json.loads(payload), indent=2, ensure_ascii=False)
+    except ValueError:
+        pretty = payload
+    return (
+        _API_PAGE.replace("__TITLE__", escape(title))
+        .replace("__PATH__", escape(path))
+        .replace("__BODY__", escape(pretty))
+    )
+
+
+@app.middleware("http")
+async def readable_api_pages(request, call_next):
+    """Show API JSON as a page with a back link when a browser opens it."""
+    response = await call_next(request)
+    path = request.url.path
+    if (
+        request.method == "GET"
+        and path in _READABLE_API
+        and "raw=1" not in (request.url.query or "")
+        and "text/html" in request.headers.get("accept", "")
+    ):
+        chunks = []
+        async for chunk in response.body_iterator:
+            chunks.append(chunk)
+        payload = b"".join(chunks).decode("utf-8", "replace")
+        title = _READABLE_API[path]
+        return HTMLResponse(
+            _api_page_html(title, path, payload),
+            status_code=response.status_code,
+        )
+    return response
+
+
 class PingerManager:
     def __init__(
         self,
@@ -137,7 +221,8 @@ class PingerManager:
                         success = simulate_cycle(connection, urls)
                     else:
                         success = run_cycle(
-                            connection, urls, timeout=self.timeout, workers=self.workers
+                            connection, urls, timeout=self.timeout,
+                            workers=self.workers, stop_event=self.stop_event
                         )
                 except Exception:  # pinger already aborts the cycle; keep daemon alive
                     self.log.exception("Pinger cycle error")
@@ -183,7 +268,8 @@ class PingerManager:
                 return False
             self.stop_event.set()
         if self.thread:
-            self.thread.join(timeout=self.timeout + 5)
+            # A cycle checks stop_event every 0.25s, so this returns quickly.
+            self.thread.join(timeout=10)
             if self.thread.is_alive():
                 return False
         with self.lock:
@@ -385,6 +471,7 @@ def summary():
             "last_cycle": dict(last_cycle) if last_cycle else None,
             "pinger_running": status["running"],
             "demo": DEMO_MODE,
+            "db": Path(DB_FILE).name,
         }
     )
 
@@ -901,23 +988,25 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
 <title>Onion Churn Tracker</title>
 <style>
 :root {
-  --ink: #141414;
-  --muted: #666;
-  --faint: #999;
-  --rule: #e3e3e0;
-  --rule-strong: #c9c9c4;
-  --panel: #f7f7f5;
-  --paper: #fff;
-  --accent: #a63224;
-  --accent-soft: #f4e9e7;
+  --bg: #101113;
+  --panel: #17191c;
+  --panel-2: #1d2024;
+  --ink: #edebe5;
+  --muted: #96978f;
+  --faint: #6c6e69;
+  --rule: #272a2e;
+  --rule-strong: #3d4146;
+  --accent: #d9503a;
+  --accent-soft: #2c1916;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --serif: Georgia, "Iowan Old Style", "Times New Roman", serif;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body {
   font-family: var(--sans);
-  margin: 0; background: var(--paper); color: var(--ink);
+  margin: 0; background: var(--bg); color: var(--ink);
   font-size: 13px; line-height: 1.45;
   -webkit-font-smoothing: antialiased;
 }
@@ -932,68 +1021,104 @@ a { color: inherit; }
 }
 header {
   display: flex; align-items: flex-end; justify-content: space-between;
-  gap: 24px; padding: 20px 28px 18px; border-bottom: 1px solid var(--rule);
+  gap: 24px; padding: 24px 28px 20px; border-bottom: 1px solid var(--rule);
   flex-wrap: wrap;
 }
-.brand .kicker {
-  font-size: 10px; letter-spacing: .1em; text-transform: uppercase;
-  color: var(--muted); margin-bottom: 6px;
+.brand { display: flex; align-items: center; gap: 14px; }
+.brand .mark {
+  width: 34px; height: 34px; border: 1px solid var(--accent);
+  display: grid; place-items: center; color: var(--accent);
+  font-family: var(--mono); font-size: 15px; font-weight: 700; flex: none;
 }
-.brand h1 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -.01em; }
+.brand .kicker {
+  font-family: var(--mono); font-size: 10px; letter-spacing: .16em;
+  text-transform: uppercase; color: var(--muted); margin-bottom: 5px;
+}
+.brand h1 {
+  margin: 0; font-family: var(--serif); font-size: 27px; font-weight: 600;
+  letter-spacing: -.01em; line-height: 1.05;
+}
+.brand .tagline { margin-top: 5px; font-size: 12px; color: var(--muted); }
 .meta { display: flex; gap: 26px; flex-wrap: wrap; }
-.meta-item { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.meta-item { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .meta-item .k {
-  font-size: 9px; letter-spacing: .09em; text-transform: uppercase; color: var(--faint);
+  font-family: var(--mono); font-size: 9px; letter-spacing: .12em;
+  text-transform: uppercase; color: var(--faint);
 }
 .meta-item b, .meta-item span {
   font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap;
 }
 .meta-item b { font-weight: 600; }
+#pinger-running { font-family: var(--mono); }
+#pinger-running.running { color: var(--accent); }
+#pinger-running.running::before {
+  content: ""; display: inline-block; width: 6px; height: 6px;
+  background: var(--accent); margin-right: 6px; vertical-align: 1px;
+}
 
-/* Tiles: one row, label above figure, hairline rules between. */
+.pipeline {
+  display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  padding: 10px 28px; border-bottom: 1px solid var(--rule);
+  font-family: var(--mono); font-size: 10px; letter-spacing: .04em;
+  color: var(--muted); background: #0c0d0f;
+}
+.pipeline .step b {
+  color: var(--ink); font-weight: 700; letter-spacing: .12em;
+  text-transform: uppercase; margin-right: 6px;
+}
+.pipeline .step i { font-style: normal; color: var(--accent); margin-right: 6px; }
+.pipeline .arrow { color: var(--faint); }
+
+/* Tiles: hairline grid of flat panels, label above figure. */
 .tiles {
   display: grid; grid-template-columns: repeat(6, minmax(0, 1fr));
-  border-bottom: 1px solid var(--rule);
+  gap: 1px; background: var(--rule); border: 1px solid var(--rule);
+  margin: 20px 28px 0;
 }
-.tile { padding: 16px 24px 18px; border-left: 1px solid var(--rule); min-width: 0; }
-.tile:first-child { border-left: 0; padding-left: 28px; }
+.tile { padding: 16px 20px 18px; background: var(--panel); min-width: 0; }
 .tile .l {
-  font-size: 10px; letter-spacing: .08em; text-transform: uppercase;
-  color: var(--muted); margin-bottom: 6px; white-space: nowrap;
-  overflow: hidden; text-overflow: ellipsis;
+  font-family: var(--mono); font-size: 9px; letter-spacing: .12em;
+  text-transform: uppercase; color: var(--muted); margin-bottom: 8px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .tile .v {
-  font-size: 28px; font-weight: 500; letter-spacing: -.02em; line-height: 1.05;
-  font-variant-numeric: tabular-nums;
+  font-family: var(--mono); font-size: 30px; font-weight: 600;
+  letter-spacing: -.03em; line-height: 1.05; font-variant-numeric: tabular-nums;
 }
 .tile .s {
-  margin-top: 4px; font-size: 11px; color: var(--muted);
+  margin-top: 6px; font-size: 11px; color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
+.tile.accent { box-shadow: inset 0 2px 0 var(--accent); }
 .tile.accent .v { color: var(--accent); }
 
 .controls {
-  display: flex; align-items: center; gap: 8px; padding: 10px 28px;
+  display: flex; align-items: center; gap: 8px; padding: 12px 28px;
   border-bottom: 1px solid var(--rule); background: var(--panel);
+  flex-wrap: wrap;
 }
 .controls .spacer { margin-left: auto; }
 button {
-  font: inherit; font-size: 11px; font-weight: 500; letter-spacing: .02em;
-  color: var(--ink); background: var(--paper);
-  border: 1px solid var(--rule-strong); padding: 5px 12px; cursor: pointer;
+  font: inherit; font-size: 11px; font-weight: 600; letter-spacing: .02em;
+  color: var(--ink); background: var(--panel-2);
+  border: 1px solid var(--rule-strong); padding: 6px 13px; cursor: pointer;
   border-radius: 0;
 }
-button:hover:not(:disabled) { border-color: var(--ink); }
+button:hover:not(:disabled) { border-color: var(--ink); color: #fff; }
 button:focus-visible, input:focus-visible, a:focus-visible {
   outline: 2px solid var(--accent); outline-offset: 1px;
 }
-button:disabled { color: #aaa; border-color: var(--rule); cursor: not-allowed; }
-button.active { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+button:disabled { color: var(--faint); border-color: var(--rule); background: transparent; cursor: not-allowed; }
+button.active, button.active:hover:not(:disabled) {
+  background: var(--accent); color: #fff; border-color: var(--accent);
+}
+button.primary:not(:disabled):not(.active) { border-color: var(--accent); color: var(--accent); }
+button.primary:not(:disabled):not(.active):hover { background: var(--accent); color: #fff; }
 .tabs { display: flex; align-items: center; gap: 2px; }
 .tab {
   border: 0; border-bottom: 2px solid transparent; background: transparent;
-  padding: 6px 14px 5px; font-size: 10px; font-weight: 600;
-  letter-spacing: .08em; text-transform: uppercase; color: var(--muted);
+  padding: 7px 14px 6px; font-family: var(--mono); font-size: 10px; font-weight: 700;
+  letter-spacing: .12em; text-transform: uppercase; color: var(--muted);
 }
 .tab:hover:not(:disabled) { color: var(--ink); border-bottom-color: var(--rule-strong); }
 .tab.active, .tab.active:hover:not(:disabled) {
@@ -1001,33 +1126,46 @@ button.active { background: var(--ink); color: var(--paper); border-color: var(-
   border-bottom-color: var(--accent);
 }
 .tab .count { color: var(--faint); font-weight: 500; margin-left: 5px; }
-section { padding: 20px 28px 26px; }
-section + section { border-top: 1px solid var(--rule); }
+.control-label {
+  font-family: var(--mono); font-size: 9px; letter-spacing: .12em;
+  text-transform: uppercase; color: var(--faint); margin-left: 10px;
+}
+.control-sep { width: 1px; height: 22px; background: var(--rule); margin: 0 4px; }
+.action-note {
+  padding: 8px 28px; font-family: var(--mono); font-size: 11px;
+  border-bottom: 1px solid var(--rule); background: var(--accent-soft);
+  color: #f0c9c1;
+}
+.action-note.error { background: #3a1512; color: #ffb4a8; }
+section {
+  padding: 20px 28px 24px; margin: 16px 28px 24px;
+  background: var(--panel); border: 1px solid var(--rule);
+}
 .sec-head { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
 .sec-head .spacer { margin-left: auto; }
 h2 {
-  font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase;
-  color: var(--ink); margin: 0;
+  font-family: var(--serif); font-size: 17px; font-weight: 600;
+  letter-spacing: 0; color: var(--ink); margin: 0;
 }
+.sec-head .sub { font-size: 11px; color: var(--muted); }
 .chart-wrap { position: relative; }
 canvas { width: 100%; height: 300px; display: block; }
 #chart-tip {
   position: absolute; display: none; pointer-events: none; z-index: 5;
-  background: var(--ink); color: var(--paper); border: 1px solid var(--ink);
+  background: var(--ink); color: #141517; border: 1px solid var(--ink);
   font-family: var(--mono); font-size: 10px; line-height: 1.5;
   padding: 6px 8px; white-space: nowrap;
 }
-#chart-tip .t { color: #cfcfc9; }
+#chart-tip .t { color: #5a5c58; }
 
 .tbar { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
 input[type=text], input[type=number] {
   font: inherit; font-size: 11px; font-family: var(--mono);
-  border: 1px solid var(--rule-strong); padding: 6px 9px; width: 320px;
-  max-width: 100%; color: var(--ink); background: var(--paper); border-radius: 0;
+  border: 1px solid var(--rule-strong); padding: 7px 10px; width: 320px;
+  max-width: 100%; color: var(--ink); background: #0e0f11; border-radius: 0;
 }
 input[type=number] { width: 84px; padding: 5px 7px; }
 input[type=text]::placeholder { color: var(--faint); }
-.controls { flex-wrap: wrap; }
 .mode-switch { display: flex; align-items: center; gap: 0; }
 .mode-switch button { border-right-width: 0; }
 .mode-switch button:last-child { border-right-width: 1px; }
@@ -1041,64 +1179,68 @@ table { width: 100%; border-collapse: collapse; font-size: 12px; table-layout: f
 .table-wrap { overflow-x: auto; }
 @media (max-width: 760px) { table { min-width: 720px; } }
 th {
-  text-align: left; font-size: 10px; font-weight: 600; letter-spacing: .07em;
-  text-transform: uppercase; color: var(--muted);
-  padding: 0 10px 8px 0; border-bottom: 1px solid var(--rule-strong);
+  text-align: left; font-family: var(--mono); font-size: 10px; font-weight: 600;
+  letter-spacing: .08em; text-transform: uppercase; color: var(--muted);
+  padding: 0 10px 9px 0; border-bottom: 1px solid var(--rule-strong);
   cursor: pointer; white-space: nowrap; user-select: none;
 }
 th:hover { color: var(--ink); }
 th.sorted { color: var(--ink); }
 th .arrow { display: inline-block; width: 8px; color: var(--accent); }
 td {
-  padding: 6px 10px 6px 0; border-bottom: 1px solid var(--rule);
+  padding: 7px 10px 7px 0; border-bottom: 1px solid var(--rule);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-tbody tr:hover td { background: #fafaf8; }
+tbody tr:hover td { background: var(--panel-2); }
 td.u { font-family: var(--mono); font-size: 11px; }
 td.u a { color: var(--ink); text-decoration: none; }
-td.u a:hover { text-decoration: underline; }
+td.u a:hover { text-decoration: underline; color: var(--accent); }
 th.n, td.n { text-align: right; font-variant-numeric: tabular-nums; }
 .dot { display: inline-block; width: 6px; height: 6px; margin-right: 6px; vertical-align: 1px; }
 .dot.alive { background: var(--accent); }
-.dot.dead { background: #c9c9c4; }
-.dot.unknown { background: var(--paper); border: 1px solid #c9c9c4; }
+.dot.dead { background: var(--faint); }
+.dot.unknown { background: transparent; border: 1px solid var(--faint); }
 .status {
-  display: inline-block; font-size: 10px; letter-spacing: .06em; text-transform: uppercase;
-  padding: 1px 5px; border: 1px solid var(--rule-strong); color: var(--muted);
+  display: inline-block; font-family: var(--mono); font-size: 10px;
+  letter-spacing: .08em; text-transform: uppercase;
+  padding: 1px 6px; border: 1px solid var(--rule-strong); color: var(--muted);
 }
 .status.alive { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
 .status.unknown { border-style: dashed; color: var(--faint); }
-.pager { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+.pager { display: flex; align-items: center; gap: 8px; margin-top: 14px; }
 .pager .range {
   color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; margin-left: 4px;
 }
 footer {
   display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
   padding: 14px 28px 20px; border-top: 1px solid var(--rule);
-  font-size: 11px; color: var(--muted);
+  font-size: 11px; color: var(--muted); background: var(--panel);
 }
 footer .spacer { margin-left: auto; }
+footer .links { font-family: var(--mono); font-size: 10px; letter-spacing: .06em; }
 footer a { color: var(--muted); text-decoration: none; border-bottom: 1px solid var(--rule-strong); }
 footer a:hover { color: var(--ink); border-color: var(--ink); }
 @media (max-width: 1000px) {
   .tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .tile:nth-child(4) { border-left: 0; padding-left: 28px; }
-  .tile:nth-child(n+4) { border-top: 1px solid var(--rule); }
 }
 @media (max-width: 640px) {
-  header, .controls, section, footer { padding-left: 16px; padding-right: 16px; }
-  .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .tile, .tile:first-child, .tile:nth-child(4) { padding-left: 16px; }
-  .tile:nth-child(odd) { border-left: 0; }
-  .tile:nth-child(n+3) { border-top: 1px solid var(--rule); }
+  header, .controls, section, footer, .pipeline, .action-note {
+    padding-left: 16px; padding-right: 16px;
+  }
+  .tiles { margin-left: 16px; margin-right: 16px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  section { margin-left: 16px; margin-right: 16px; }
 }
 </style>
 <body>
 <!--BANNER-->
 <header>
   <div class="brand">
-    <div class="kicker">Tor network measurement · local dashboard</div>
-    <h1>Onion Churn Tracker</h1>
+    <div class="mark" aria-hidden="true">O</div>
+    <div>
+      <div class="kicker">Tor network measurement · local instance</div>
+      <h1>Onion Churn Tracker</h1>
+      <div class="tagline">Crawl .onion services, ping them over Tor, measure how fast they die.</div>
+    </div>
   </div>
   <div class="meta">
     <div class="meta-item"><span class="k">Database</span><b id="db-name"><!--DBNAME--></b></div>
@@ -1108,23 +1250,36 @@ footer a:hover { color: var(--ink); border-color: var(--ink); }
   </div>
 </header>
 
+<div class="pipeline" aria-label="How it works">
+  <span class="step"><i>01</i><b>Crawl</b> harvest v3 .onion links from a seed</span>
+  <span class="arrow">→</span>
+  <span class="step"><i>02</i><b>Ping</b> test every service through Tor SOCKS5</span>
+  <span class="arrow">→</span>
+  <span class="step"><i>03</i><b>Churn</b> track alive, dead and gaps per cycle</span>
+</div>
+
 <div class="controls">
   <nav class="tabs" role="tablist">
     <button id="tab-overview" class="tab active" role="tab" aria-selected="true" onclick="showView('overview')">Overview</button>
     <button id="tab-services" class="tab" role="tab" aria-selected="false" onclick="showView('services')">Services<span class="count" id="tab-count"></span></button>
   </nav>
   <span class="spacer"></span>
+  <span class="control-label">Data</span>
   <div class="mode-switch" role="group" aria-label="Data mode">
     <button id="btn-mode-live" onclick="switchMode('live')">Live</button>
     <button id="btn-mode-demo" onclick="switchMode('demo')">Demo</button>
   </div>
-  <label class="note interval-box">interval
+  <span class="control-sep"></span>
+  <label class="note interval-box">every
     <input type="number" id="interval" min="1" step="1" aria-label="Cycle interval in seconds"> s
   </label>
   <button id="btn-interval" onclick="saveInterval()">Set</button>
-  <button id="btn-start" onclick="togglePinger()">Start pinger</button>
-  <button id="btn-stop" onclick="togglePinger()" disabled>Stop pinger</button>
+  <span class="control-sep"></span>
+  <span class="control-label">Pinger</span>
+  <button id="btn-start" class="primary" onclick="startPinger()">Start</button>
+  <button id="btn-stop" onclick="stopPinger()" disabled>Stop</button>
 </div>
+<div class="action-note" id="action-note" role="status" hidden></div>
 
 <div id="view-overview">
   <div class="tiles figure" id="tiles"></div>
@@ -1132,6 +1287,7 @@ footer a:hover { color: var(--ink); border-color: var(--ink); }
   <section>
     <div class="sec-head">
       <h2>Services alive per cycle</h2>
+      <span class="sub">one point per completed ping cycle</span>
       <span class="spacer note" id="chart-note"></span>
       <button id="btn-window" onclick="toggleWindow()">all history</button>
     </div>
@@ -1179,12 +1335,12 @@ footer a:hover { color: var(--ink); border-color: var(--ink); }
 
 <footer>
   <span>Onion Churn Tracker · local instance</span>
-  <span><a href="/api/summary">summary</a> · <a href="/api/cycles">cycles</a> · <a href="/api/urls">services</a></span>
+  <span class="links">API views: <a href="/api/summary">summary</a> · <a href="/api/cycles">cycles</a> · <a href="/api/urls">services</a></span>
   <span class="spacer">SQLite data · Tor SOCKS5 127.0.0.1:9050</span>
 </footer>
 
 <script>
-const INK = '#141414', MUTED = '#666', RULE = '#e3e3e0', ACCENT = '#a63224';
+const INK = '#edebe5', MUTED = '#96978f', RULE = '#272a2e', ACCENT = '#d9503a', BREAK = '#5a5d60';
 const MONO = '10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
 const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 let state = {
@@ -1238,6 +1394,7 @@ async function loadSummary(){
     ? `${stamp(d.last_cycle.started_at)} · ${d.last_cycle.status}`
     : 'no cycles yet';
   document.getElementById('updated').textContent = stamp(new Date().toISOString());
+  if(d.db) document.getElementById('db-name').textContent = d.db;
   document.getElementById('banner').hidden = !d.demo;
   const live = document.getElementById('btn-mode-live');
   const demo = document.getElementById('btn-mode-demo');
@@ -1331,7 +1488,7 @@ function drawChart(){
   const breakMarks = [];
   const drawBreak = (x) => {
     ctx.save();
-    ctx.strokeStyle = '#bbb'; ctx.setLineDash([3,3]); ctx.lineWidth = 1;
+    ctx.strokeStyle = BREAK; ctx.setLineDash([3,3]); ctx.lineWidth = 1;
     ctx.beginPath(); ctx.moveTo(Math.round(x) + 0.5, padT); ctx.lineTo(Math.round(x) + 0.5, h - padB); ctx.stroke();
     ctx.restore();
     ctx.beginPath();
@@ -1492,11 +1649,43 @@ async function loadUrls(){
   });
 }
 
+function showNote(text, isError){
+  const el = document.getElementById('action-note');
+  if(!text){ el.hidden = true; el.textContent = ''; return; }
+  el.textContent = text;
+  el.classList.toggle('error', !!isError);
+  el.hidden = false;
+}
+let noteTimer = null;
+function flashNote(text, isError){
+  showNote(text, isError);
+  clearTimeout(noteTimer);
+  if(!isError) noteTimer = setTimeout(() => showNote(''), 8000);
+}
+const pingerState = { pending: false, running: false };
+function setControlsPending(msg){
+  pingerState.pending = true;
+  btnStart.disabled = true;
+  btnStop.disabled = true;
+  document.getElementById('btn-mode-live').disabled = true;
+  document.getElementById('btn-mode-demo').disabled = true;
+  flashNote(msg);
+}
+function releaseControls(){
+  pingerState.pending = false;
+  document.getElementById('btn-mode-live').disabled = false;
+  document.getElementById('btn-mode-demo').disabled = false;
+}
+
 async function loadPinger(){
   const r = await fetch('/api/pinger/status'); const d = await r.json();
+  pingerState.running = !!d.running;
   runningSpan.textContent = d.locked ? 'read-only' : (d.running ? 'running' : 'stopped');
-  btnStart.disabled = d.locked || d.running;
-  btnStop.disabled = d.locked || !d.running;
+  runningSpan.classList.toggle('running', !!d.running);
+  if(!pingerState.pending){
+    btnStart.disabled = d.locked || d.running;
+    btnStop.disabled = d.locked || !d.running;
+  }
   if(d.locked){ btnStart.title = btnStop.title = 'disabled while serving synthetic demo data'; }
   else { btnStart.title = btnStop.title = ''; }
   const input = document.getElementById('interval');
@@ -1504,34 +1693,81 @@ async function loadPinger(){
     input.value = Math.round(d.interval);
   }
 }
-async function togglePinger(){
-  const r = await fetch('/api/pinger/' + (pingerRunning() ? 'stop' : 'start'), { method:'POST' });
-  const d = await r.json();
-  if(d.error) alert(d.error);
-  await loadPinger();
+
+async function startPinger(){
+  setControlsPending('Starting pinger…');
+  try {
+    const r = await fetch('/api/pinger/start', { method:'POST' });
+    const d = await r.json();
+    if(d.error){ flashNote(d.error, true); }
+    else if(d.started){ flashNote('Pinger started. It pings every tracked service through Tor once per interval.'); }
+    else { flashNote('Pinger is already running.'); }
+  } catch(e) {
+    flashNote('Could not reach the local app server.', true);
+  } finally {
+    releaseControls();
+    await loadPinger();
+  }
 }
-function pingerRunning(){ return runningSpan.textContent === 'running'; }
+
+async function stopPinger(){
+  setControlsPending('Stopping pinger…');
+  try {
+    const r = await fetch('/api/pinger/stop', { method:'POST' });
+    const d = await r.json();
+    if(d.error){ flashNote(d.error, true); }
+    else if(d.stopped){ flashNote('Pinger stopped. An in-progress cycle is marked aborted in the cycle history.'); }
+    else { flashNote('Pinger was already stopped.'); }
+  } catch(e) {
+    flashNote('Could not reach the local app server.', true);
+  } finally {
+    releaseControls();
+    await loadPinger();
+  }
+}
+
 async function switchMode(mode){
-  const r = await fetch('/api/mode', {
-    method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({ mode })
-  });
-  const d = await r.json();
-  if(d.error){ alert(d.error); return; }
-  await load();
+  setControlsPending(`Switching to ${mode} data…`);
+  try {
+    const r = await fetch('/api/mode', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ mode })
+    });
+    const d = await r.json();
+    if(d.error){ flashNote(d.error, true); return; }
+    await load();
+    if(d.changed){
+      flashNote(d.demo
+        ? 'Switched to demo data (onions_demo.db). Cycles are simulated for a quick walkthrough.'
+        : `Switched to live data (${d.db}). Pinger stays stopped until you start it.`);
+    } else {
+      flashNote(`Already using ${mode} data.`);
+    }
+  } catch(e) {
+    flashNote('Could not reach the local app server.', true);
+  } finally {
+    releaseControls();
+    await loadPinger();
+  }
 }
+
 async function saveInterval(){
   const input = document.getElementById('interval');
   const value = Number(input.value);
-  if(!(value > 0)){ alert('Interval must be a positive number of seconds.'); return; }
-  const r = await fetch('/api/pinger/interval', {
-    method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({ interval: value })
-  });
-  const d = await r.json();
-  if(d.error){ alert(d.error); return; }
-  input.blur();
-  await loadPinger();
+  if(!(value > 0)){ flashNote('Interval must be a positive number of seconds.', true); return; }
+  try {
+    const r = await fetch('/api/pinger/interval', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ interval: value })
+    });
+    const d = await r.json();
+    if(d.error){ flashNote(d.error, true); return; }
+    input.blur();
+    flashNote(`Cycle interval set to ${Math.round(d.interval)} seconds.`);
+    await loadPinger();
+  } catch(e) {
+    flashNote('Could not reach the local app server.', true);
+  }
 }
 function toggleWindow(){
   state.chartAll = !state.chartAll;
