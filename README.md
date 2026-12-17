@@ -75,35 +75,64 @@ python crawler.py --depth 3
 Its options include `--seed`, `--workers`, `--delay`, `--timeout`, `--proxy`,
 `--links`, and `--edges`. Use `python crawler.py --help` to see all options.
 
-## Run the dashboard and background pinger
+## Run the app and background pinger
+
+Run these commands from the project folder (`cd` into the folder that contains
+`app.py`):
 
 ```bash
-python app.py
+cd /path/to/onion-churn-tracker
+source .venv/bin/activate
+python app.py                 # standalone desktop app (no browser)
+python app.py app             # same as above, explicit form
+python app.py server          # optional: local web server on 127.0.0.1:8000
+python app.py crawl           # run a crawl
+python app.py demo            # seed demo data and print report
+python app.py report          # print churn report to the terminal
 ```
 
-Open <http://127.0.0.1:8000/> in a browser. By default, the app starts the
-background pinger immediately and repeats cycles every 6 hours. Use the
-dashboard’s **Stop pinger** and **Start pinger** buttons to control it. Stop the
-server with `Ctrl+C`.
+The default command opens a standalone window with its own icon. It does not
+need a browser. On Fedora the window uses the system WebKit view; install it
+once if needed:
+
+```bash
+sudo dnf install python3-gobject webkit2gtk4.1
+```
+
+By default, the app starts the background pinger immediately and repeats cycles
+every 6 hours. Use the app’s controls to change these settings:
+
+- **Live / Demo**: switch between real data and the synthetic demo database at
+  runtime. Demo mode seeds demo data and starts fast simulated cycles.
+- **Start pinger / Stop pinger**: control the background pinger. In live mode a
+  start runs a real Tor cycle immediately.
+- **interval + Set**: change the seconds between cycle starts.
 
 The dashboard has two tabs: **Overview** (summary tiles and the alive-over-time
-chart) and **Services** (the searchable, sortable service table). The app is
-installable as a local app: in Chrome or Chromium, use **Install Onion Churn
-Tracker** from the address bar or menu. It then opens in its own window.
+chart) and **Services** (the searchable, sortable service table).
+
 The app stays local on `127.0.0.1`. Do not deploy it to a public server: it
 reads a local SQLite database and has no login.
 
-Set a different cycle interval in seconds, or run the dashboard without starting
-the pinger automatically:
+Set a different cycle interval in seconds, or start without the pinger running:
 
 ```bash
-python app.py server --interval 3600
-python app.py server --no-pinger
+python app.py app --interval 3600
+python app.py app --no-pinger
+python app.py app --demo --interval 15
 ```
 
 The pinger begins a cycle as soon as it starts. An interval of `3600` means
 one hour between cycle starts after each cycle finishes. Aborted cycles are
 recorded as gaps rather than as observations that every service was dead.
+
+To open the same dashboard in a browser instead of the desktop window (for
+example on a machine without a display):
+
+```bash
+python app.py server --no-pinger
+# then open http://127.0.0.1:8000/
+```
 
 ## Demo mode (no waiting for real cycles)
 
@@ -112,13 +141,14 @@ fully populated, changing dashboard immediately:
 
 ```bash
 python app.py demo                 # seed 12 cycles + 1 gap (backs up the old DB)
-python app.py server --demo --interval 15
+python app.py app --demo --interval 15
 ```
 
-`--demo` appends a fast simulated cycle every 15 seconds, so the tiles, chart,
-and churn numbers move while you watch. The UI shows a `DEMO DATA` badge. The
-previous database is preserved as `onions.db.bak-<timestamp>`. Use normal
-`python app.py` for real Tor pings.
+`--demo` (or the **Demo** button in the app) appends a fast simulated cycle,
+so the tiles, chart, and churn numbers move while you watch. The UI shows a
+`DEMO DATA` badge. The previous database is preserved as
+`onions.db.bak-<timestamp>`. Use **Live** mode (or normal `python app.py`) for
+real Tor pings.
 
 ## Run the pinger separately
 

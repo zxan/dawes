@@ -126,17 +126,23 @@ class AppEntryPointTests(unittest.TestCase):
         self.assertIn(b'id="chart"', response.body)
         self.assertIn(b'id="url-body"', response.body)
 
-    def test_default_command_starts_server(self):
+    def test_default_command_starts_desktop_app(self):
         with patch("app.parse_args", return_value=argparse.Namespace(command=None)):
-            with patch("app.start_server") as start_server:
+            with patch("app.start_desktop") as start_desktop:
                 app_module.main()
-        start_server.assert_called_once_with(
+        start_desktop.assert_called_once_with(
             port=8000,
             no_pinger=False,
             interval=app_module.DEFAULT_INTERVAL,
             demo=False,
             db=None,  # no --db: the served database stays the default
         )
+
+    def test_server_command_starts_browser_server(self):
+        with patch("app.parse_args", return_value=argparse.Namespace(command="server")):
+            with patch("app.start_server") as start_server:
+                app_module.main()
+        start_server.assert_called_once()
 
     @patch("app.crawler_module.OnionCrawler")
     @patch("app.check_tor", return_value=(False, "Tor unavailable"))

@@ -8,7 +8,7 @@ from html import escape
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, Query
+from fastapi import Body, FastAPI, Query
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
 import crawler as crawler_module
@@ -28,7 +28,10 @@ DB_FILE = "onions.db"
 LINKS_FILE = "links.txt"
 EDGES_FILE = "edges.json"
 DEFAULT_INTERVAL = 6 * 60 * 60
+DEMO_INTERVAL = 15
 DEMO_MODE = False
+LIVE_DB_FILE = DB_FILE
+_live_interval = DEFAULT_INTERVAL
 
 app = FastAPI(title=APP_TITLE)
 
@@ -232,9 +235,14 @@ def conflicting_pinger(db_path):
 
 @app.get("/", response_class=HTMLResponse)
 def index():
-    html = _DASHBOARD_HTML.replace(
-        "<!--BANNER-->", _SYNTHETIC_BANNER if DEMO_MODE else ""
-    ).replace("<!--DBNAME-->", escape(Path(DB_FILE).name))
+    banner = _SYNTHETIC_BANNER.replace(
+        '<div class="synthetic-banner"', '<div id="banner" class="synthetic-banner"', 1
+    )
+    if not DEMO_MODE:
+        banner = banner.replace(' class="synthetic-banner"', ' class="synthetic-banner" hidden', 1)
+    html = _DASHBOARD_HTML.replace("<!--BANNER-->", banner).replace(
+        "<!--DBNAME-->", escape(Path(DB_FILE).name)
+    )
     return HTMLResponse(html)
 
 
@@ -531,6 +539,61 @@ def pinger_stop():
     return JSONResponse({"stopped": ok, **pinger_manager.status()})
 
 
+@app.post("/api/mode")
+def set_mode(payload: dict = Body(...)):
+    """Switch the running app between live and synthetic demo data."""
+    global DB_FILE, DEMO_MODE, _live_interval
+    mode = (payload or {}).get("mode")
+    if mode not in ("demo", "live"):
+        return JSONResponse({"error": "mode must be 'demo' or 'live'"}, status_code=400)
+    current = "demo" if DEMO_MODE else "live"
+    if mode == current:
+        return JSONResponse({"changed": False, "mode": current,
+                             "demo": DEMO_MODE, **pinger_manager.status()})
+    if pinger_manager.running and not pinger_manager.stop():
+        return JSONResponse(
+            {"error": "pinger is still finishing a cycle; try again in a moment"},
+            status_code=409,
+        )
+    if mode == "demo":
+        _live_interval = pinger_manager.interval
+        ensure_demo_data(DEMO_DB_FILE)
+        DB_FILE = DEMO_DB_FILE
+        DEMO_MODE = True
+        pinger_manager.db_path = Path(DB_FILE)
+        pinger_manager.simulate = True
+        pinger_manager.interval = DEMO_INTERVAL
+    else:
+        DB_FILE = LIVE_DB_FILE
+        DEMO_MODE = False
+        init_db(DB_FILE)
+        pinger_manager.db_path = Path(DB_FILE)
+        pinger_manager.simulate = False
+        pinger_manager.interval = _live_interval
+    with pinger_manager.lock:
+        pinger_manager.last_cycle = None
+        pinger_manager.urls_count = 0
+    if mode == "demo":
+        pinger_manager.start()
+    return JSONResponse({"changed": True, "mode": mode, "demo": DEMO_MODE,
+                         "db": DB_FILE, **pinger_manager.status()})
+
+
+@app.post("/api/pinger/interval")
+def set_pinger_interval(payload: dict = Body(...)):
+    global _live_interval
+    try:
+        value = float((payload or {}).get("interval"))
+    except (TypeError, ValueError):
+        return JSONResponse({"error": "interval must be a number of seconds"}, status_code=400)
+    if value <= 0:
+        return JSONResponse({"error": "interval must be positive"}, status_code=400)
+    pinger_manager.interval = value
+    if not DEMO_MODE:
+        _live_interval = value
+    return JSONResponse({"interval": pinger_manager.interval, **pinger_manager.status()})
+
+
 @app.get("/api/graph")
 def graph():
     edges_path = Path(EDGES_FILE)
@@ -591,18 +654,22 @@ def run_demo_cli(cycles=12, urls=DEFAULT_URL_COUNT):
     report_module.report(DB_FILE)
 
 
-def start_server(port=8000, no_pinger=False, interval=DEFAULT_INTERVAL, demo=False,
-                 db=None):
-    import uvicorn
-
-    global DEMO_MODE, DB_FILE
+def _configure_runtime(interval, demo, db, no_pinger):
+    global DEMO_MODE, DB_FILE, LIVE_DB_FILE, _live_interval
     if db:
         DB_FILE = db
+        LIVE_DB_FILE = db
     if demo:
         # Demo cycles are fabricated; keep them off the real collection DB.
         DB_FILE = DEMO_DB_FILE
     # Anything served out of the demo database is synthetic, however we got here.
     DEMO_MODE = demo or Path(DB_FILE).name == DEMO_DB_FILE
+    if not DEMO_MODE:
+        LIVE_DB_FILE = DB_FILE
+        _live_interval = interval
+    elif not demo:
+        # Served demo DB directly: keep its interval for a later live switch.
+        _live_interval = DEFAULT_INTERVAL
     # The pinger must follow the served database, never the default, or it would
     # write to onions.db while the dashboard reads something else.
     pinger_manager.db_path = Path(DB_FILE)
@@ -623,10 +690,113 @@ def start_server(port=8000, no_pinger=False, interval=DEFAULT_INTERVAL, demo=Fal
                 + (f" --db {db}" if db else "")
             )
         pinger_manager.start()
+
+
+def start_server(port=8000, no_pinger=False, interval=DEFAULT_INTERVAL, demo=False,
+                 db=None):
+    import uvicorn
+
+    _configure_runtime(interval=interval, demo=demo, db=db, no_pinger=no_pinger)
     try:
         uvicorn.run(app, host="127.0.0.1", port=port, log_level="info")
     finally:
         pinger_manager.stop()
+
+
+def _import_webview():
+    """Import pywebview, borrowing system PyGObject when the venv lacks it."""
+    import glob
+    import os
+    import sys
+
+    try:
+        import gi  # noqa: F401
+    except ImportError:
+        # pywebview's GTK backend needs PyGObject from the system packages.
+        system_paths = (
+            glob.glob("/usr/lib64/python3.*/site-packages")
+            + glob.glob("/usr/lib/python3/dist-packages")
+            + glob.glob("/usr/lib64/python3.*/dist-packages")
+        )
+        for path in system_paths:
+            if os.path.isdir(os.path.join(path, "gi")) and path not in sys.path:
+                sys.path.append(path)
+                try:
+                    import gi  # noqa: F401
+                    break
+                except ImportError:
+                    sys.path.remove(path)
+                    continue
+    try:
+        import webview
+        return webview
+    except ImportError:
+        pass
+    raise SystemExit(
+        "The standalone desktop window needs pywebview and a system web view.\n"
+        "Install them, then run the app again:\n"
+        "  python -m pip install -r requirements.txt\n"
+        "  sudo dnf install python3-gobject webkit2gtk4.1   # Fedora\n"
+        "Use 'python app.py server' to serve in a browser instead."
+    )
+
+
+def _pick_port(preferred):
+    import socket
+
+    for port in (preferred, 0):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            sock.bind(("127.0.0.1", port))
+            return sock.getsockname()[1]
+        except OSError:
+            continue
+        finally:
+            sock.close()
+    raise SystemExit(f"Cannot find a free local port starting at {preferred}")
+
+
+def start_desktop(port=8000, no_pinger=False, interval=DEFAULT_INTERVAL, demo=False,
+                  db=None):
+    """Open the dashboard in a standalone desktop window (no browser)."""
+    import time
+
+    import uvicorn
+
+    webview = _import_webview()
+    _configure_runtime(interval=interval, demo=demo, db=db, no_pinger=no_pinger)
+    actual_port = _pick_port(port)
+    server = uvicorn.Server(
+        uvicorn.Config(app, host="127.0.0.1", port=actual_port, log_level="warning")
+    )
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    for _ in range(200):
+        if server.started:
+            break
+        if not thread.is_alive():
+            pinger_manager.stop()
+            raise SystemExit("The local dashboard server failed to start")
+        time.sleep(0.05)
+    else:
+        server.should_exit = True
+        pinger_manager.stop()
+        raise SystemExit("The local dashboard server did not start in time")
+
+    webview.create_window(
+        APP_TITLE,
+        f"http://127.0.0.1:{actual_port}/",
+        width=1320,
+        height=880,
+        min_size=(900, 560),
+        text_select=True,
+    )
+    try:
+        webview.start()
+    finally:
+        pinger_manager.stop()
+        server.should_exit = True
+        thread.join(timeout=5)
 
 
 def parse_args():
@@ -648,19 +818,25 @@ def parse_args():
     demo_parser.add_argument("--cycles", type=int, default=12)
     demo_parser.add_argument("--urls", type=int, default=DEFAULT_URL_COUNT)
 
-    server_parser = sub.add_parser("server", help="Start the web UI (default)")
-    server_parser.add_argument("--port", type=int, default=8000)
-    server_parser.add_argument("--interval", type=float, default=DEFAULT_INTERVAL)
-    server_parser.add_argument(
-        "--db", default=None,
-        help=f"database to serve (default: {DB_FILE})",
-    )
-    server_parser.add_argument("--no-pinger", action="store_true")
-    server_parser.add_argument(
-        "--demo",
-        action="store_true",
-        help="Seed demo data and append fast simulated cycles",
-    )
+    for name, help_text in (
+        ("app", "Open the standalone desktop app (default, no browser)"),
+        ("server", "Start the local web server for a browser"),
+    ):
+        parser_options = sub.add_parser(
+            name, aliases=["desktop"] if name == "app" else [], help=help_text
+        )
+        parser_options.add_argument("--port", type=int, default=8000)
+        parser_options.add_argument("--interval", type=float, default=DEFAULT_INTERVAL)
+        parser_options.add_argument(
+            "--db", default=None,
+            help=f"database to serve (default: {DB_FILE})",
+        )
+        parser_options.add_argument("--no-pinger", action="store_true")
+        parser_options.add_argument(
+            "--demo",
+            action="store_true",
+            help="Start in demo mode with fast simulated cycles",
+        )
     return parser.parse_args()
 
 
@@ -692,11 +868,12 @@ def main():
         run_demo_cli(cycles=args.cycles, urls=args.urls)
         return
 
-    # default: server
+    # default: standalone desktop app (server is still available explicitly)
     interval = getattr(args, "interval", DEFAULT_INTERVAL)
     if interval <= 0:
         raise SystemExit("--interval must be positive")
-    start_server(
+    launcher = start_server if args.command == "server" else start_desktop
+    launcher(
         port=getattr(args, "port", 8000),
         no_pinger=getattr(args, "no_pinger", False),
         interval=interval,
@@ -843,12 +1020,18 @@ canvas { width: 100%; height: 300px; display: block; }
 #chart-tip .t { color: #cfcfc9; }
 
 .tbar { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
-input[type=text] {
+input[type=text], input[type=number] {
   font: inherit; font-size: 11px; font-family: var(--mono);
   border: 1px solid var(--rule-strong); padding: 6px 9px; width: 320px;
   max-width: 100%; color: var(--ink); background: var(--paper); border-radius: 0;
 }
+input[type=number] { width: 84px; padding: 5px 7px; }
 input[type=text]::placeholder { color: var(--faint); }
+.controls { flex-wrap: wrap; }
+.mode-switch { display: flex; align-items: center; gap: 0; }
+.mode-switch button { border-right-width: 0; }
+.mode-switch button:last-child { border-right-width: 1px; }
+.interval-box { display: flex; align-items: center; gap: 6px; }
 .note { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .note a { color: var(--muted); text-decoration: none; border-bottom: 1px solid var(--rule-strong); }
 .note a:hover { color: var(--ink); border-color: var(--ink); }
@@ -931,6 +1114,14 @@ footer a:hover { color: var(--ink); border-color: var(--ink); }
     <button id="tab-services" class="tab" role="tab" aria-selected="false" onclick="showView('services')">Services<span class="count" id="tab-count"></span></button>
   </nav>
   <span class="spacer"></span>
+  <div class="mode-switch" role="group" aria-label="Data mode">
+    <button id="btn-mode-live" onclick="switchMode('live')">Live</button>
+    <button id="btn-mode-demo" onclick="switchMode('demo')">Demo</button>
+  </div>
+  <label class="note interval-box">interval
+    <input type="number" id="interval" min="1" step="1" aria-label="Cycle interval in seconds"> s
+  </label>
+  <button id="btn-interval" onclick="saveInterval()">Set</button>
   <button id="btn-start" onclick="togglePinger()">Start pinger</button>
   <button id="btn-stop" onclick="togglePinger()" disabled>Stop pinger</button>
 </div>
@@ -1047,6 +1238,13 @@ async function loadSummary(){
     ? `${stamp(d.last_cycle.started_at)} · ${d.last_cycle.status}`
     : 'no cycles yet';
   document.getElementById('updated').textContent = stamp(new Date().toISOString());
+  document.getElementById('banner').hidden = !d.demo;
+  const live = document.getElementById('btn-mode-live');
+  const demo = document.getElementById('btn-mode-demo');
+  live.classList.toggle('active', !d.demo);
+  demo.classList.toggle('active', d.demo);
+  live.setAttribute('aria-pressed', String(!d.demo));
+  demo.setAttribute('aria-pressed', String(d.demo));
 }
 
 async function loadCycles(){
@@ -1300,12 +1498,41 @@ async function loadPinger(){
   btnStart.disabled = d.locked || d.running;
   btnStop.disabled = d.locked || !d.running;
   if(d.locked){ btnStart.title = btnStop.title = 'disabled while serving synthetic demo data'; }
+  else { btnStart.title = btnStop.title = ''; }
+  const input = document.getElementById('interval');
+  if(document.activeElement !== input && d.interval != null){
+    input.value = Math.round(d.interval);
+  }
 }
 async function togglePinger(){
   const r = await fetch('/api/pinger/' + (pingerRunning() ? 'stop' : 'start'), { method:'POST' });
-  await r.json(); await loadPinger();
+  const d = await r.json();
+  if(d.error) alert(d.error);
+  await loadPinger();
 }
 function pingerRunning(){ return runningSpan.textContent === 'running'; }
+async function switchMode(mode){
+  const r = await fetch('/api/mode', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ mode })
+  });
+  const d = await r.json();
+  if(d.error){ alert(d.error); return; }
+  await load();
+}
+async function saveInterval(){
+  const input = document.getElementById('interval');
+  const value = Number(input.value);
+  if(!(value > 0)){ alert('Interval must be a positive number of seconds.'); return; }
+  const r = await fetch('/api/pinger/interval', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ interval: value })
+  });
+  const d = await r.json();
+  if(d.error){ alert(d.error); return; }
+  input.blur();
+  await loadPinger();
+}
 function toggleWindow(){
   state.chartAll = !state.chartAll;
   state.hoverIndex = null;
