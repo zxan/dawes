@@ -3,7 +3,7 @@ import json
 import logging
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
 import requests
@@ -17,6 +17,7 @@ DEFAULT_SEED = (
     "http://zqktlwiuavvvqqt4ybvgvi7tyo4hjl5xgfuvpdf6otjiycgwqbym2qad.onion"
 )
 USER_AGENT = "OnionChurnTracker/1.0"
+MAX_PAGE_BYTES = 5_000_000
 
 
 class RateLimiter:
@@ -53,53 +54,87 @@ class OnionCrawler:
         return self.local.session
 
     def fetch_links(self, url):
+        """Onion links on a page, or None if the page could not be read."""
         self.rate_limiter.wait()
         try:
-            response = self._session().get(url, timeout=self.timeout)
-            response.raise_for_status()
-            content_type = response.headers.get("Content-Type", "").lower()
-            if "html" not in content_type:
-                return []
-            soup = BeautifulSoup(response.content, "lxml")
+            with self._session().get(url, timeout=self.timeout, stream=True) as response:
+                response.raise_for_status()
+                content_type = response.headers.get("Content-Type", "").lower()
+                if "html" not in content_type:
+                    return []
+                # Pages are untrusted: cap the size so one cannot exhaust memory.
+                body = bytearray()
+                for chunk in response.iter_content(65536):
+                    body += chunk
+                    if len(body) >= MAX_PAGE_BYTES:
+                        break
+            soup = BeautifulSoup(bytes(body), "lxml")
             found = set()
             for tag in soup.find_all("a", href=True):
                 target = normalize_onion_url(tag.get("href"), response.url)
                 if target:
                     found.add(target)
-            logging.info("Fetched %s (%d onion links)", url, len(found))
+            logging.info("Fetched %s, onion links: %d", url, len(found))
             return sorted(found)
         except requests.RequestException as exc:
-            logging.warning("Could not fetch %s: %s", url, exc)
-            return []
+            if isinstance(exc, requests.HTTPError):
+                reason = f"HTTP {exc.response.status_code}"
+            else:
+                reason = "timed out" if isinstance(exc, requests.Timeout) else "no connection"
+            logging.warning("Could not fetch %s: %s", url, reason)
+            return None
 
-    def crawl(self, seeds, max_depth):
+    def crawl(self, seeds, max_depth, stop_event=None, progress=None, on_page=None):
+        """Follow links breadth first; returns (all URLs, {page: its links}).
+
+        progress is a dict kept up to date for display. on_page receives each
+        page that answered together with its links. A stopped crawl returns what
+        it has so far.
+        """
         discovered = set(seeds)
         visited = set()
         edges = {}
         frontier = list(seeds)
+        progress = {} if progress is None else progress
+        progress.update(depth=0, max_depth=max_depth, level_done=0, level_total=0,
+                        fetched=0, failed=0, found=len(discovered))
 
-        with ThreadPoolExecutor(max_workers=self.workers) as executor:
+        executor = ThreadPoolExecutor(self.workers, thread_name_prefix="crawler")
+        try:
             for depth in range(max_depth):
                 current = [url for url in frontier if url not in visited]
                 if not current:
                     break
-                logging.info("Depth %d: fetching %d URLs", depth + 1, len(current))
+                logging.info("Level %d. Pages to fetch: %d", depth + 1, len(current))
+                progress.update(depth=depth + 1, level_done=0, level_total=len(current))
                 futures = {executor.submit(self.fetch_links, url): url for url in current}
+                pending = set(futures)
                 next_frontier = set()
-                for future in as_completed(futures):
-                    source = futures[future]
-                    visited.add(source)
-                    try:
-                        targets = future.result()
-                    except Exception as exc:  # keep one worker bug from ending a crawl
-                        logging.exception("Unexpected crawler failure for %s: %s", source, exc)
-                        targets = []
-                    edges[source] = targets
-                    for target in targets:
-                        discovered.add(target)
-                        if target not in visited:
-                            next_frontier.add(target)
+                while pending:
+                    if stop_event is not None and stop_event.is_set():
+                        return sorted(discovered), edges
+                    done, pending = wait(pending, timeout=0.25, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        source = futures[future]
+                        visited.add(source)
+                        try:
+                            targets = future.result()
+                        except Exception:  # keep one bad page from ending a crawl
+                            logging.exception("Unexpected failure reading %s", source)
+                            targets = None
+                        progress["level_done"] += 1
+                        progress["failed" if targets is None else "fetched"] += 1
+                        edges[source] = targets or []
+                        if targets is None:
+                            continue
+                        discovered.update(targets)
+                        next_frontier.update(url for url in targets if url not in visited)
+                        progress["found"] = len(discovered)
+                        if on_page:
+                            on_page([source, *targets])
                 frontier = sorted(next_frontier)
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
 
         return sorted(discovered), edges
 

@@ -1,5 +1,10 @@
+import fcntl
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
+
+from url_utils import service_roots
 
 
 def connect_db(path, timeout=30):
@@ -20,6 +25,35 @@ def init_db(path):
     connection = connect_db(path)
     ensure_schema(connection)
     connection.close()
+
+
+def lock_pinger(path):
+    """Claim the only pinger slot for this database, or None if it is taken.
+
+    Two pingers on one database interleave their cycles. The claim lasts until
+    the returned file is closed, or the process ends in any way.
+    """
+    handle = open(f"{path}.lock", "w")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return handle
+    except OSError:
+        handle.close()
+        return None
+
+
+def add_services(connection, urls):
+    """Start tracking the onion hosts in urls that are not tracked already."""
+    known = {
+        urlsplit(row["url"]).hostname for row in connection.execute("SELECT url FROM urls")
+    }
+    now = datetime.now(timezone.utc).isoformat()
+    new = [url for url in service_roots(urls) if urlsplit(url).hostname not in known]
+    connection.executemany(
+        "INSERT INTO urls(url, first_seen) VALUES (?, ?)", ((url, now) for url in new)
+    )
+    connection.commit()
+    return len(new)
 
 
 def _columns(connection, table):

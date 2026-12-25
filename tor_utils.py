@@ -1,3 +1,6 @@
+import socket
+from urllib.parse import urlsplit
+
 import requests
 
 
@@ -7,6 +10,16 @@ TOR_CHECK_URL = "https://check.torproject.org/api/ip"
 
 def proxies(proxy=DEFAULT_PROXY):
     return {"http": proxy, "https": proxy}
+
+
+def tor_listening(proxy=DEFAULT_PROXY):
+    """Cheap local check that the daemon is up. It does not prove Tor is routing."""
+    parts = urlsplit(proxy)
+    try:
+        socket.create_connection((parts.hostname, parts.port), timeout=0.5).close()
+        return True
+    except OSError:
+        return False
 
 
 def check_tor(proxy=DEFAULT_PROXY, timeout=20):

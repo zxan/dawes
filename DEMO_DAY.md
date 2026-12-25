@@ -13,7 +13,7 @@ immediately, updates `onions.db`, and repeats after each cycle plus the
 configured interval. Open <http://127.0.0.1:8000/> to see the dashboard.
 
 For this two-day run, **do not also run `crawler.py` or `pinger.py`**. Those are
-standalone alternatives, not extra steps. You already have 2,659 URLs in the
+standalone alternatives, not extra steps. You already have 533 services in the
 database, and the dashboard pinger checks the URLs in the database even though
 `links.txt` currently contains only one seed.
 
@@ -49,8 +49,8 @@ database once before starting:
 python app.py report
 ```
 
-The database currently contains 2,659 URLs, but only one completed cycle; three
-older cycles are marked aborted. **The main thing to do now is collect new
+The database contains 533 services and five completed cycles, all recorded before
+the retry rule (see "How a service is judged alive" in the README). **The main thing to do now is collect new
 completed cycles**, not to crawl again.
 
 Start the dashboard and one-hour-interval pinger:
@@ -74,8 +74,8 @@ Tor at the start of every cycle and records a gap if the check fails. Keep the
 server running overnight and through the two-day collection period.
 
 The one-hour interval is a wait **after** a cycle finishes, not a promise that
-every cycle takes one hour. Checking thousands of onion services can take a
-while. Wait for the dashboard/report to show completed cycles; aborted cycles
+every cycle takes one hour. Checking 533 onion services takes roughly
+20 to 60 minutes. Wait for the dashboard/report to show completed cycles; aborted cycles
 are gaps, not evidence that services were dead.
 
 ## Optional: add newly crawled URLs
@@ -104,8 +104,8 @@ verified live seed, skip the crawl.
 ### If the app is still running
 
 1. Open <http://127.0.0.1:8000/>.
-2. Show the summary tiles, alive-over-time chart (including any marked gaps),
-   and paginated URL table.
+2. Show the Overview page, including any grey gaps in the chart. Click "Down, was
+   alive" to list the services that died, then show the Pinger and Crawler pages.
 3. In a **second terminal**, from the project directory, show the text report:
 
    ```bash

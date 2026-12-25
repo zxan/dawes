@@ -12,48 +12,102 @@ def percentage(part, whole):
     return (part / whole * 100) if whole else 0.0
 
 
-def report(db_path=DB_FILE):
-    connection = connect_db(db_path)
-    ensure_schema(connection)
+# Every tracked service with its newest completed-cycle result and one of five
+# mutually exclusive states. SQLite fills p.status from the MAX(started_at) row.
+SERVICES_SQL = """
+    SELECT u.url, u.first_seen, u.last_alive, u.total_pings, u.alive_pings,
+           CASE
+               WHEN latest.status IS NULL THEN 'unchecked'
+               WHEN latest.status = 'alive' AND u.alive_pings = u.total_pings THEN 'steady'
+               WHEN latest.status = 'alive' THEN 'intermittent'
+               WHEN u.alive_pings > 0 THEN 'lost'
+               ELSE 'never'
+           END AS state
+    FROM urls u
+    LEFT JOIN (
+        SELECT p.url, p.status, MAX(c.started_at)
+        FROM pings p JOIN cycles c ON c.cycle_id = p.cycle_id
+        WHERE c.status = 'completed'
+        GROUP BY p.url
+    ) latest ON latest.url = u.url
+"""
+STATES = ("steady", "intermittent", "lost", "never", "unchecked")
 
-    total = connection.execute("SELECT COUNT(*) FROM urls").fetchone()[0]
-    completed = connection.execute(
-        "SELECT COUNT(*) FROM cycles WHERE status = 'completed'"
-    ).fetchone()[0]
-    aborted = connection.execute(
-        "SELECT COUNT(*) FROM cycles WHERE status = 'aborted'"
-    ).fetchone()[0]
-    ever_alive = connection.execute(
-        "SELECT COUNT(*) FROM urls WHERE alive_pings > 0"
-    ).fetchone()[0]
-    never_alive = connection.execute(
-        "SELECT COUNT(*) FROM urls WHERE alive_pings = 0"
-    ).fetchone()[0]
-    always_alive = connection.execute(
-        """
-        SELECT COUNT(*) FROM urls
-        WHERE total_pings > 0 AND alive_pings = total_pings
-        """
-    ).fetchone()[0]
+
+def summarize(connection):
+    """Headline numbers, shared by the terminal report and the dashboard."""
+    states = dict.fromkeys(STATES, 0)
+    states.update(
+        connection.execute(f"SELECT state, COUNT(*) FROM ({SERVICES_SQL}) GROUP BY state")
+        .fetchall()
+    )
+    cycles = {"completed": 0, "aborted": 0}
+    cycles.update(
+        connection.execute("SELECT status, COUNT(*) FROM cycles GROUP BY status").fetchall()
+    )
+    # Was alive in one cycle and dead in a later one, whatever happened since.
     churned = connection.execute(
         """
-        SELECT COUNT(DISTINCT alive.url)
-        FROM pings alive
-        JOIN cycles ac ON ac.cycle_id = alive.cycle_id AND ac.status = 'completed'
-        WHERE alive.status = 'alive'
-          AND EXISTS (
-              SELECT 1 FROM pings dead
-              JOIN cycles dc ON dc.cycle_id = dead.cycle_id AND dc.status = 'completed'
-              WHERE dead.url = alive.url AND dead.status = 'dead'
-                AND dc.started_at > ac.started_at
-          )
+        SELECT COUNT(*) FROM (
+            SELECT p.url
+            FROM pings p JOIN cycles c ON c.cycle_id = p.cycle_id
+            WHERE c.status = 'completed'
+            GROUP BY p.url
+            HAVING MIN(CASE WHEN p.status = 'alive' THEN c.started_at END)
+                 < MAX(CASE WHEN p.status = 'dead' THEN c.started_at END)
+        )
         """
     ).fetchone()[0]
+    return {
+        "total": sum(states.values()),
+        "states": states,
+        "current_alive": states["steady"] + states["intermittent"],
+        "ever_alive": states["steady"] + states["intermittent"] + states["lost"],
+        "churned": churned,
+        "completed_cycles": cycles["completed"],
+        "aborted_cycles": cycles["aborted"],
+    }
+
+
+def cycle_history(connection):
+    """All cycles in time order; completed ones carry their churn.
+
+    died/returned compare each service with its previous completed check.
+    """
+    return [
+        dict(row)
+        for row in connection.execute(
+            """
+            SELECT c.cycle_id, c.started_at, c.ended_at, c.total, c.alive, c.status,
+                   COALESCE(t.died, 0) AS died, COALESCE(t.returned, 0) AS returned
+            FROM cycles c
+            LEFT JOIN (
+                SELECT cycle_id,
+                       SUM(previous = 'alive' AND status = 'dead') AS died,
+                       SUM(previous = 'dead' AND status = 'alive') AS returned
+                FROM (
+                    SELECT p.cycle_id, p.status,
+                           LAG(p.status) OVER (
+                               PARTITION BY p.url ORDER BY c.started_at, c.cycle_id
+                           ) AS previous
+                    FROM pings p JOIN cycles c ON c.cycle_id = p.cycle_id
+                    WHERE c.status = 'completed'
+                )
+                GROUP BY cycle_id
+            ) t ON t.cycle_id = c.cycle_id
+            ORDER BY datetime(c.started_at), c.cycle_id
+            """
+        )
+    ]
+
+
+def lifespans(connection):
+    """Observed alive spans in hours. All are lower bounds, never lifespans."""
     # MAX - MIN across alive observations only proves the service was up across
     # that span, so it is a lower bound, never a lifespan. A URL seen alive in a
     # single cycle contributes 0 hours: it was up at one instant, not for zero
     # time. Reported as a bound, with the two groups that make it a bound.
-    span = connection.execute(
+    row = connection.execute(
         """
         SELECT COUNT(*) AS observed,
                AVG(hours_alive) AS mean_hours,
@@ -68,58 +122,68 @@ def report(db_path=DB_FILE):
         )
         """
     ).fetchone()
+    return {
+        "observed": row["observed"],
+        "mean_hours": row["mean_hours"] or 0,
+        "max_hours": row["max_hours"] or 0,
+        "single": row["single"] or 0,
+    }
+
+
+def report_text(connection):
+    stats = summarize(connection)
+    span = lifespans(connection)
+    total = stats["total"]
+    ever_alive = stats["ever_alive"]
+    never_alive = total - ever_alive
+    always_alive = stats["states"]["steady"]
+    churned = stats["churned"]
     # Right-censored: alive when we last looked, so the true lifespan runs past
     # the end of the observation window by an unknown amount.
-    censored = connection.execute(
-        """
-        SELECT COUNT(*) FROM pings
-        WHERE status = 'alive'
-          AND cycle_id = (
-              SELECT cycle_id FROM cycles
-              WHERE status = 'completed'
-              ORDER BY datetime(started_at) DESC, cycle_id DESC
-              LIMIT 1
-          )
-        """
-    ).fetchone()[0]
+    censored = stats["current_alive"]
+    lines = []
+    add = lines.append
 
-    print("\n=== ONION SERVICE CHURN REPORT ===")
-    print(f"Generated: {datetime.now(timezone.utc).isoformat()}")
-    print(f"Completed cycles:          {completed}")
-    print(f"Aborted cycles/gaps:       {aborted}")
-    print()
-    print(f"Total URLs discovered:     {total}")
-    print(f"Ever seen alive:           {ever_alive} ({percentage(ever_alive, total):.1f}%)")
-    print(f"Never responded:           {never_alive} ({percentage(never_alive, total):.1f}%)")
-    print(f"Consistently alive:        {always_alive} ({percentage(always_alive, total):.1f}%)")
-    print(f"Churned (alive then dead): {churned} ({percentage(churned, total):.1f}%)")
-    print(
-        f"Mean observed alive span:  >={(span['mean_hours'] or 0):.1f} hours "
+    add("=== ONION SERVICE CHURN REPORT ===")
+    add(f"Generated: {datetime.now(timezone.utc).isoformat()}")
+    add(f"Completed cycles:          {stats['completed_cycles']}")
+    add(f"Aborted cycles/gaps:       {stats['aborted_cycles']}")
+    add("")
+    add(f"Total URLs discovered:     {total}")
+    add(f"Ever seen alive:           {ever_alive} ({percentage(ever_alive, total):.1f}%)")
+    add(f"Never responded:           {never_alive} ({percentage(never_alive, total):.1f}%)")
+    add(f"Consistently alive:        {always_alive} ({percentage(always_alive, total):.1f}%)")
+    add(f"Churned (alive then dead): {churned} ({percentage(churned, total):.1f}%)")
+    add(
+        f"Mean observed alive span:  >={span['mean_hours']:.1f} hours "
         f"(LOWER BOUND, n={span['observed']})"
     )
-    print(f"Longest observed span:     >={(span['max_hours'] or 0):.1f} hours (LOWER BOUND)")
-    print(f"Single-observation URLs:   {span['single'] or 0} (alive in one cycle; span >=0h)")
-    print(f"Right-censored URLs:       {censored} (still alive in latest completed cycle)")
-    print("  Spans are lower bounds: observation starts after a service exists and")
-    print("  ends while it may still be running. No survival model is applied.")
+    add(f"Longest observed span:     >={span['max_hours']:.1f} hours (LOWER BOUND)")
+    add(f"Single-observation URLs:   {span['single']} (alive in one cycle; span >=0h)")
+    add(f"Right-censored URLs:       {censored} (still alive in latest completed cycle)")
+    add("  Spans are lower bounds: observation starts after a service exists and")
+    add("  ends while it may still be running. No survival model is applied.")
 
-    print("\nPer-cycle breakdown:")
-    cycles = connection.execute(
-        """
-        SELECT cycle_id, started_at, total, alive, status
-        FROM cycles ORDER BY started_at, cycle_id
-        """
-    ).fetchall()
+    add("\nPer-cycle breakdown:")
+    cycles = cycle_history(connection)
     if not cycles:
-        print("  No cycles recorded.")
+        add("  No cycles recorded.")
     for cycle in cycles:
         if cycle["status"] == "aborted":
-            print(f"  {cycle['started_at']} — GAP (cycle {cycle['cycle_id']} aborted)")
+            add(f"  {cycle['started_at']} — GAP (cycle {cycle['cycle_id']} aborted)")
         else:
-            print(
+            add(
                 f"  {cycle['started_at']} — {cycle['alive']}/{cycle['total']} alive "
-                f"({percentage(cycle['alive'], cycle['total']):.1f}%)"
+                f"({percentage(cycle['alive'], cycle['total']):.1f}%), "
+                f"{cycle['died']} died, {cycle['returned']} returned"
             )
+    return "\n".join(lines)
+
+
+def report(db_path=DB_FILE):
+    connection = connect_db(db_path)
+    ensure_schema(connection)
+    print("\n" + report_text(connection))
     connection.close()
 
 
