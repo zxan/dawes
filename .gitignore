@@ -14,9 +14,12 @@ onions.db-journal
 onions.db.bak-*
 onions.db
 onions_demo.db
-onions.db.bak-*
+onions_demo.db.bak-*
 onions-final-*.db
 
 # Saved app settings and the one-pinger-per-database lock
 settings.json
 *.db.lock
+
+# Editor tooling
+.serena/
