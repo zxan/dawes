@@ -35,8 +35,11 @@ contribution.
 - **No testbed framing.** Chutney, Shadow, private Tor networks, v2-vs-v3 HSDir
   enumeration — all dead. That was an earlier scope that got dropped. Do not
   reintroduce any of it in code, comments, or docs.
-- **One machine: the laptop.** Fedora 44, ThinkPad T14 Gen 5 AMD. Everything
-  runs locally. No lab PC, no VPS, no cloud.
+- **Local only.** Developed on the laptop: Fedora 44, ThinkPad T14 Gen 5 AMD. It
+  can be installed on other Linux and Windows computers (see README), but
+  each one runs on its own. No lab PC, no VPS, no cloud.
+- **Keep it portable.** No Unix-only modules (`fcntl`, `clock_gettime`) in code the
+  app imports, and nothing that assumes a terminal is attached.
 - **Python 3 + venv.** Keep the dependency list short enough to list on a slide.
 
 ---
@@ -73,6 +76,12 @@ Phase 2 adds a web framework (Flask or FastAPI) — nothing heavier.
 - **DarkSpider's `requirements.txt` pulls `Gooey` → `wxpython` → fails to build
   on Fedora** (wants gtk+-3.0, libcurl headers). Irrelevant after Phase 1, noted
   in case the repo is consulted for reference.
+- **One failed ping is not a death.** 148 of 533 services "came back" within 50
+  minutes on 31 October 2026. Pings are retried once before counting as dead.
+- **The Hidden Wiki seed is a dead end.** It answers, but as of December 2026 it no
+  longer links to other sites. Crawl from services that were alive at the last check.
+- **Tor Browser listens on 9150, the Tor service on 9050.** `tor_utils.local_proxy()`
+  finds whichever is running.
 - **Crawler output contains junk** — clearnet URLs, `127.0.0.1`, Freenet keys.
   Filter strictly to 56-char v3 onion addresses: `[a-z2-7]{56}\.onion`.
 
@@ -169,7 +178,11 @@ python app.py crawl    # run a crawl
 python app.py report   # print report to terminal (Phase 1 behaviour kept)
 ```
 
-### UI — four things, nothing more
+### UI
+
+Built as five pages: Overview, Services, Pinger, Crawler and Report. Everything can be
+controlled from the app without a terminal. Light theme only, flat colours, no
+gradients. The original four elements were:
 
 1. **Summary tiles** — total discovered, currently alive, ever alive, churn %.
 2. **Alive-over-time line chart** — one point per completed cycle. This is the
@@ -218,9 +231,11 @@ third-party system — same code, different host. Optional.
 
 ## Status
 
-Done: crawl logic understood, pinger + report written and working, Tor/proxy
-issues solved, scope locked.
+Done: Phase 1 pipeline without DarkSpider, Phase 2 app, full control from the
+interface, install instructions for Linux and Windows.
 
-Not done: Phase 1 de-DarkSpidering, Phase 2 app, final writeup. The existing
-synopsis docx, 12-slide deck, and dean letters all describe the abandoned
-testbed project and need rewriting to match this.
+Not done: a first full run on a real Windows machine, enough completed cycles under the
+retry rule for the churn result, the link graph (needs a crawl with real links in
+`edges.json`), and the final writeup. The existing synopsis docx, 12-slide deck, and
+dean letters all describe the abandoned testbed project and need rewriting to match
+this.

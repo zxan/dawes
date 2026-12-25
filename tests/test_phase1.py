@@ -9,9 +9,11 @@ from unittest.mock import Mock, patch
 import app as app_module
 from database import (add_services, connect_db, ensure_schema, lock_pinger,
                       rebuild_url_stats)
+from demo_data import seed_demo
 from jobs import DEFAULT_SETTINGS, CrawlManager, PingerManager, clean_settings
 from pinger import default_links_file, run_cycle
 from report import cycle_history, summarize
+from tor_utils import local_proxy
 from url_utils import normalize_onion_url
 
 
@@ -138,7 +140,7 @@ class PingerCycleTests(unittest.TestCase):
     @patch("pinger.ping", return_value=("dead", None))
     @patch("pinger.check_tor", return_value=(True, "Tor ready"))
     def test_suspend_mid_cycle_is_a_gap(self, _health, _ping):
-        with patch("pinger._suspended_seconds", side_effect=[0, 3600]):
+        with patch("pinger.time", Mock(time=Mock(side_effect=[0, 3600]))):
             self.assertFalse(run_cycle(self.connection, self.urls, workers=1))
 
     def test_states_and_churn(self):
@@ -237,6 +239,24 @@ class JobTests(unittest.TestCase):
         again = lock_pinger(self.db)
         self.assertIsNotNone(again)
         again.close()
+
+    def test_tor_browser_is_used_when_the_tor_service_is_not_running(self):
+        def connect(address, timeout):
+            if address[1] != 9150:
+                raise ConnectionRefusedError
+            return Mock()
+
+        with patch("tor_utils.socket.create_connection", connect):
+            self.assertEqual(local_proxy(), "socks5h://127.0.0.1:9150")
+
+    def test_demo_reset_replaces_all_data(self):
+        for count in (5, 3):
+            seed_demo(self.db, cycles=4, url_count=count, backup=False)
+        connection = connect_db(self.db)
+        counts = [connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                  for table in ("urls", "cycles", "pings")]
+        connection.close()
+        self.assertEqual(counts, [3, 4, 9])
 
     def test_settings_are_validated(self):
         for bad in ({"interval": 5}, {"interval": float("nan")}, {"workers": "x"},

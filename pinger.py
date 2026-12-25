@@ -10,7 +10,7 @@ from pathlib import Path
 import requests
 
 from database import connect_db, ensure_schema, lock_pinger, rebuild_url_stats
-from tor_utils import DEFAULT_PROXY, check_tor, proxies
+from tor_utils import DEFAULT_PROXY, check_tor, local_proxy, proxies
 from url_utils import normalize_onion_url
 
 
@@ -57,11 +57,6 @@ def ping(url, proxy=DEFAULT_PROXY, timeout=TIMEOUT):
         return "dead", None
 
 
-def _suspended_seconds():
-    """Total time this machine has slept since boot (Linux clocks)."""
-    return time.clock_gettime(time.CLOCK_BOOTTIME) - time.clock_gettime(time.CLOCK_MONOTONIC)
-
-
 def _start_cycle(connection, total):
     cursor = connection.execute(
         """
@@ -90,7 +85,6 @@ def run_cycle(connection, urls, proxy=DEFAULT_PROXY, timeout=TIMEOUT, workers=8,
     is recorded dead: a single Tor circuit timeout is not a death.
     A progress dict, if given, is kept up to date for display.
     """
-    slept_before = _suspended_seconds()
     cycle_id = _start_cycle(connection, len(urls))
     progress = {} if progress is None else progress
     progress.update(cycle_id=cycle_id, total=len(urls), tried=0, retries=0, retried=0,
@@ -113,11 +107,14 @@ def run_cycle(connection, urls, proxy=DEFAULT_PROXY, timeout=TIMEOUT, workers=8,
         futures = {executor.submit(ping, url, proxy, timeout): url for url in urls}
         pending = set(futures)
         aborted = None
+        last_pass = time.time()
         while pending:
             if stop_event is not None and stop_event.is_set():
                 aborted = "stop requested"
                 break
-            if _suspended_seconds() - slept_before > MAX_SUSPEND:
+            # A pass takes a fraction of a second, so a jump means we were asleep.
+            previous_pass, last_pass = last_pass, time.time()
+            if last_pass - previous_pass > MAX_SUSPEND:
                 aborted = "the machine slept during the cycle"
                 break
             done, pending = wait(pending, timeout=0.25, return_when=FIRST_COMPLETED)
@@ -191,7 +188,7 @@ def parse_args():
     parser.add_argument("--interval", type=float, default=INTERVAL, help="seconds")
     parser.add_argument("--timeout", type=float, default=TIMEOUT)
     parser.add_argument("--workers", type=int, default=8)
-    parser.add_argument("--proxy", default=DEFAULT_PROXY)
+    parser.add_argument("--proxy", default=local_proxy())
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--verbose", action="store_true")
     return parser.parse_args()

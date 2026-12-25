@@ -9,7 +9,7 @@ from pathlib import Path
 import requests
 from bs4 import BeautifulSoup
 
-from tor_utils import DEFAULT_PROXY, check_tor, proxies
+from tor_utils import check_tor, local_proxy, proxies
 from url_utils import normalize_onion_url
 
 
@@ -157,7 +157,7 @@ def parse_args():
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--delay", type=float, default=0.25, help="seconds between starts")
     parser.add_argument("--timeout", type=float, default=30)
-    parser.add_argument("--proxy", default=DEFAULT_PROXY)
+    parser.add_argument("--proxy", default=local_proxy())
     parser.add_argument("--links", default="links.txt")
     parser.add_argument("--edges", default="edges.json")
     parser.add_argument("--verbose", action="store_true")
