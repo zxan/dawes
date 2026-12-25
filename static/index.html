@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="only light">
+<title>Onion Churn Tracker</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body data-mode="__MODE__">
+
+<aside>
+  <div class="brand"><img src="/static/icon.svg" alt="" width="24" height="24">Onion Churn Tracker</div>
+  <nav aria-label="Pages">
+    <a href="#overview">Overview</a>
+    <a href="#services">Services</a>
+    <a href="#pinger">Pinger <span id="nav-pinger"></span></a>
+    <a href="#crawler">Crawler <span id="nav-crawler"></span></a>
+    <a href="#report">Report</a>
+  </nav>
+  <div class="system">
+    <label for="mode">Data</label>
+    <select id="mode">
+      <option value="live">Live</option>
+      <option value="demo">Demo</option>
+    </select>
+    <span>Tor</span>
+    <span id="tor-state">Checking</span>
+    <button type="button" id="tor-start" hidden>Start Tor</button>
+  </div>
+</aside>
+
+<main>
+  <!-- Not dismissible by design. Shown by CSS whenever data-mode is demo. -->
+  <div class="synthetic-banner" role="note">
+    <span>Demo data. These results are synthetic, not measurements of Tor.</span>
+    <button type="button" id="demo-reset">Reset demo data</button>
+  </div>
+  <p class="notice" id="notice" role="status" hidden></p>
+
+  <section class="page" id="page-overview" hidden>
+    <header><div><h1>Overview</h1><p id="last-check">&nbsp;</p></div></header>
+    <dl class="figures" id="figures"></dl>
+    <div class="columns">
+      <div class="panel job-card">
+        <h2>Pinger</h2>
+        <p data-text="pinger"></p>
+        <div class="meter" data-meter="pinger" hidden><div></div></div>
+        <div class="actions"><button type="button" class="start" data-start="pinger">Start pinger</button><button type="button" class="stop" data-stop="pinger">Stop pinger</button></div>
+      </div>
+      <div class="panel job-card">
+        <h2>Crawler</h2>
+        <p data-text="crawler"></p>
+        <div class="meter" data-meter="crawler" hidden><div></div></div>
+        <div class="actions"><button type="button" class="start" data-start="crawler">Start crawler</button><button type="button" class="stop" data-stop="crawler">Stop crawler</button></div>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>Services alive at each check</h2>
+      <div class="chart" id="chart" tabindex="0" role="group" aria-label="Services alive at each check. Use the left and right arrow keys to read values.">
+        <div class="tip" id="tip" role="status" hidden></div>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>Services by state</h2>
+      <table>
+        <thead><tr><th>State</th><th>Meaning</th><th class="n">Services</th><th class="n">Share</th></tr></thead>
+        <tbody id="state-body"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="page" id="page-services" hidden>
+    <header><div><h1>Services</h1><p>Every onion service being tracked. Click an address to copy it.</p></div></header>
+    <div class="panel">
+      <div class="filters">
+        <input type="search" id="search" placeholder="Search by address" aria-label="Search by address" spellcheck="false" autocomplete="off">
+        <select id="state-filter" aria-label="Filter by state"></select>
+        <span id="page-range"></span>
+      </div>
+      <div class="scroll">
+        <table>
+          <thead><tr>
+            <th data-sort="url"><button type="button">Address</button></th>
+            <th>State</th>
+            <th>Last 24 checks</th>
+            <th class="n" data-sort="uptime"><button type="button">Uptime</button></th>
+            <th data-sort="last_alive"><button type="button">Last alive</button></th>
+            <th data-sort="first_seen"><button type="button">First seen</button></th>
+          </tr></thead>
+          <tbody id="url-body"></tbody>
+        </table>
+      </div>
+      <div class="pager">
+        <button type="button" id="prev">Previous</button>
+        <button type="button" id="next">Next</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="page" id="page-pinger" hidden>
+    <header>
+      <div><h1>Pinger</h1><p>Checks every tracked service through Tor, again and again, while this app is open.</p></div>
+      <div class="actions"><button type="button" class="start" data-start="pinger">Start pinger</button><button type="button" class="stop" data-stop="pinger">Stop pinger</button></div>
+    </header>
+    <div class="columns wide-left">
+      <div class="panel">
+        <h2 id="pinger-title">Current check</h2>
+        <p data-text="pinger"></p>
+        <div class="meter" data-meter="pinger" hidden><div></div></div>
+        <dl class="stats" id="pinger-stats"></dl>
+      </div>
+      <form class="panel settings" id="pinger-form">
+        <h2>Settings</h2>
+        <label>Check every <select name="interval"></select></label>
+        <label>Timeout, seconds <input type="number" name="timeout" min="5" max="120" required></label>
+        <label>Services at once <input type="number" name="workers" min="1" max="32" required></label>
+        <label class="check"><input type="checkbox" name="autostart"> Start when the app opens</label>
+        <button type="submit">Save settings</button>
+      </form>
+    </div>
+    <div class="panel">
+      <h2>Check history</h2>
+      <div class="scroll short">
+        <table>
+          <thead><tr><th>Started</th><th class="n">Duration</th><th class="n">Checked</th><th class="n">Alive</th><th class="n">Alive %</th><th class="n">Went down</th><th class="n">Came back</th></tr></thead>
+          <tbody id="cycle-body"></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="panel"><h2>Activity</h2><div class="scroll short"><table class="log"><tbody id="log-pinger"></tbody></table></div></div>
+  </section>
+
+  <section class="page" id="page-crawler" hidden>
+    <header>
+      <div><h1>Crawler</h1><p>Follows links between onion sites to find new services for the pinger to check.</p></div>
+      <div class="actions"><button type="button" class="start" data-start="crawler">Start crawler</button><button type="button" class="stop" data-stop="crawler">Stop crawler</button></div>
+    </header>
+    <div class="columns wide-left">
+      <div class="panel">
+        <h2 id="crawler-title">Current crawl</h2>
+        <p data-text="crawler"></p>
+        <div class="meter" data-meter="crawler" hidden><div></div></div>
+        <dl class="stats" id="crawler-stats"></dl>
+      </div>
+      <form class="panel settings" id="crawler-form">
+        <h2>Settings</h2>
+        <label>Start from <select name="crawl_from">
+          <option value="tracked">Services alive at the last check</option>
+          <option value="seeds">Addresses I enter</option>
+        </select></label>
+        <label class="stacked" id="seeds-field">Start addresses, one per line <textarea name="seeds" rows="4" spellcheck="false"></textarea></label>
+        <label>Levels to follow <input type="number" name="depth" min="1" max="10" required></label>
+        <label>Pages at once <input type="number" name="crawl_workers" min="1" max="32" required></label>
+        <label>Delay between pages, seconds <input type="number" name="delay" min="0" max="60" step="0.05" required></label>
+        <label>Timeout, seconds <input type="number" name="crawl_timeout" min="5" max="120" required></label>
+        <button type="submit">Save settings</button>
+      </form>
+    </div>
+    <div class="panel"><h2>Activity</h2><div class="scroll short"><table class="log"><tbody id="log-crawler"></tbody></table></div></div>
+  </section>
+
+  <section class="page" id="page-report" hidden>
+    <header>
+      <div><h1>Report</h1><p>The churn figures so far, for your write-up.</p></div>
+      <div class="actions"><button type="button" id="copy-report">Copy as text</button></div>
+    </header>
+    <div class="panel">
+      <table>
+        <thead><tr><th>Measure</th><th class="n">Value</th><th class="n">Share</th><th>Note</th></tr></thead>
+        <tbody id="report-body"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+</body>
+</html>

@@ -16,3 +16,7 @@ onions.db
 onions_demo.db
 onions.db.bak-*
 onions-final-*.db
+
+# Saved app settings and the one-pinger-per-database lock
+settings.json
+*.db.lock

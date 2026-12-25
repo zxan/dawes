@@ -44,7 +44,8 @@ The crawler defaults to the seed configured in `crawler.py`, depth 3, 8 workers,
 a 0.25-second delay, and a 30-second request timeout. The seed can rotate or go
 offline; use a current v3 onion URL if it no longer works.
 
-Run a crawl and import its discovered URLs into the database:
+Run a crawl and add the services it discovers to the database, one entry per onion
+host however many of its pages were found:
 
 ```bash
 python app.py crawl
@@ -62,7 +63,7 @@ python app.py crawl \
 ```
 
 You can pass `--seed` more than once. The command writes `links.txt` and
-`edges.json` in the project directory and adds discovered URLs to `onions.db`.
+`edges.json` in the project directory and adds new services to `onions.db`.
 It replaces the previous crawl output files, but does not delete database
 records. A crawl can take a long time; keep the delay reasonable.
 
@@ -99,17 +100,28 @@ once if needed:
 sudo dnf install python3-gobject webkit2gtk4.1
 ```
 
-By default, the app starts the background pinger immediately and repeats cycles
-every 6 hours. Use the app’s controls to change these settings:
+Everything can be controlled from the window. On the development laptop it is also
+in the application menu as **Onion Churn Tracker**
+(`~/.local/share/applications/onion-churn-tracker.desktop`).
 
-- **Live / Demo**: switch between real data and the synthetic demo database at
-  runtime. Demo mode seeds demo data and starts fast simulated cycles.
-- **Start pinger / Stop pinger**: control the background pinger. In live mode a
-  start runs a real Tor cycle immediately.
-- **interval + Set**: change the seconds between cycle starts.
+- **Overview**: headline figures, start and stop buttons for both jobs, the
+  alive-over-time chart (grey bands are gaps where nothing was measured), and
+  services by state.
+- **Services**: searchable, sortable table with each service's last 24 results.
+  Click an address to copy it; addresses are never opened from the app.
+- **Pinger**: start, stop, live progress, settings, check history and activity log.
+  Stopping during a check records that check as a gap.
+- **Crawler**: start, stop, live progress, settings and activity log. It can start
+  from the services alive at the last check or from addresses you enter. New
+  services are saved page by page, so stopping keeps them. `links.txt` and
+  `edges.json` are only replaced by a crawl that finishes.
+- **Report**: the churn figures, with a button to copy the full text report.
+- **Sidebar**: switch between live and demo data, and start Tor if it is not running
+  (the desktop asks for your password).
 
-The dashboard has two tabs: **Overview** (summary tiles and the alive-over-time
-chart) and **Services** (the searchable, sortable service table).
+Settings are saved in `settings.json`. The pinger starts when the app opens unless
+you turn that off on the Pinger page. Both jobs run only while the app is open, and
+only one pinger can run on a database at a time.
 
 The app stays local on `127.0.0.1`. Do not deploy it to a public server: it
 reads a local SQLite database and has no login.
@@ -122,9 +134,24 @@ python app.py app --no-pinger
 python app.py app --demo --interval 15
 ```
 
-The pinger begins a cycle as soon as it starts. An interval of `3600` means
-one hour between cycle starts after each cycle finishes. Aborted cycles are
-recorded as gaps rather than as observations that every service was dead.
+The pinger begins a cycle as soon as it starts. An interval of `3600` means one
+hour of waiting after each cycle finishes. Aborted cycles are recorded as gaps
+rather than as observations that every service was dead.
+
+## How a service is judged alive
+
+- Any HTTP answer counts as alive, including redirects and error pages. Redirects
+  are not followed, because the target can be a different host.
+- A failed ping is tried once more after the rest of the queue. Only a second
+  failure is recorded as dead.
+- A cycle is discarded as a gap if Tor fails its check at the start or the end, if
+  the laptop slept for more than a minute during it, or if monitoring was paused.
+
+The retry, redirect, end-of-cycle and sleep rules were added on 25 December 2026.
+Cycles recorded before then counted a single timeout as dead, so they overstate
+churn. Do not compare the two periods directly.
+
+## Browser version
 
 To open the same dashboard in a browser instead of the desktop window (for
 example on a machine without a display):
@@ -146,7 +173,7 @@ python app.py app --demo --interval 15
 
 `--demo` (or the **Demo** button in the app) appends a fast simulated cycle,
 so the tiles, chart, and churn numbers move while you watch. The UI shows a
-`DEMO DATA` badge. The previous database is preserved as
+permanent demo-data banner. The previous database is preserved as
 `onions.db.bak-<timestamp>`. Use **Live** mode (or normal `python app.py`) for
 real Tor pings.
 
@@ -208,8 +235,9 @@ history, churn, observed lifespan, and per-cycle results.
 - `edges.json` — latest crawl link graph.
 - `GET /api/summary` — dashboard summary as JSON.
 - `GET /api/cycles` — cycle history, including aborted gaps.
-- `GET /api/urls` — paginated URL results; supports `page`, `page_size`,
-  `search`, `sort`, and `direction`.
+- `GET /api/urls` — paginated services; supports `page`, `page_size`, `search`,
+  `state` (`steady`, `intermittent`, `lost`, `never`, `unchecked`), `sort`, and
+  `direction`.
 - `GET /api/graph` — latest graph data.
 
 Generated crawl outputs are ignored by Git. Back up `onions.db` separately if

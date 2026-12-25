@@ -2,13 +2,14 @@ import argparse
 import logging
 import signal
 import threading
+import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from pathlib import Path
 
 import requests
 
-from database import connect_db, ensure_schema, rebuild_url_stats
+from database import connect_db, ensure_schema, lock_pinger, rebuild_url_stats
 from tor_utils import DEFAULT_PROXY, check_tor, proxies
 from url_utils import normalize_onion_url
 
@@ -16,6 +17,7 @@ from url_utils import normalize_onion_url
 DB_FILE = "onions.db"
 INTERVAL = 6 * 60 * 60
 TIMEOUT = 30
+MAX_SUSPEND = 60  # seconds asleep mid-cycle before its results are discarded
 USER_AGENT = "OnionChurnTracker/1.0"
 
 
@@ -38,17 +40,26 @@ def load_urls(path):
 
 
 def ping(url, proxy=DEFAULT_PROXY, timeout=TIMEOUT):
+    """Any HTTP answer means alive, including a redirect or an error page."""
     try:
-        response = requests.get(
+        # Never follow redirects: the target can be another host, whose failure
+        # would mark this service dead. Never read the body: only the answer counts.
+        with requests.get(
             url,
             proxies=proxies(proxy),
             timeout=timeout,
-            allow_redirects=True,
+            allow_redirects=False,
+            stream=True,
             headers={"User-Agent": USER_AGENT},
-        )
-        return "alive", response.status_code
+        ) as response:
+            return "alive", response.status_code
     except requests.RequestException:
         return "dead", None
+
+
+def _suspended_seconds():
+    """Total time this machine has slept since boot (Linux clocks)."""
+    return time.clock_gettime(time.CLOCK_BOOTTIME) - time.clock_gettime(time.CLOCK_MONOTONIC)
 
 
 def _start_cycle(connection, total):
@@ -72,12 +83,23 @@ def _abort_cycle(connection, cycle_id, alive=0):
 
 
 def run_cycle(connection, urls, proxy=DEFAULT_PROXY, timeout=TIMEOUT, workers=8,
-              stop_event=None):
+              stop_event=None, progress=None):
+    """Ping every URL once; True if the cycle can be trusted and was recorded.
+
+    A failed ping is tried again after the rest of the queue before the service
+    is recorded dead: a single Tor circuit timeout is not a death.
+    A progress dict, if given, is kept up to date for display.
+    """
+    slept_before = _suspended_seconds()
     cycle_id = _start_cycle(connection, len(urls))
+    progress = {} if progress is None else progress
+    progress.update(cycle_id=cycle_id, total=len(urls), tried=0, retries=0, retried=0,
+                    alive=0, dead=0, aborted=None)
     healthy, message = check_tor(proxy, min(timeout, 20))
     logging.info(message)
     if not healthy:
         _abort_cycle(connection, cycle_id)
+        progress["aborted"] = "Tor was not working"
         logging.error("Cycle %d aborted before pinging", cycle_id)
         return False
 
@@ -86,20 +108,33 @@ def run_cycle(connection, urls, proxy=DEFAULT_PROXY, timeout=TIMEOUT, workers=8,
     completed = 0
     executor = ThreadPoolExecutor(max_workers=workers)
     futures = {}
+    retried = set()
     try:
         futures = {executor.submit(ping, url, proxy, timeout): url for url in urls}
         pending = set(futures)
-        stopped = False
+        aborted = None
         while pending:
             if stop_event is not None and stop_event.is_set():
-                stopped = True
+                aborted = "stop requested"
+                break
+            if _suspended_seconds() - slept_before > MAX_SUSPEND:
+                aborted = "the machine slept during the cycle"
                 break
             done, pending = wait(pending, timeout=0.25, return_when=FIRST_COMPLETED)
             for future in done:
                 url = futures[future]
                 status, status_code = future.result()
+                progress["retried" if url in retried else "tried"] += 1
+                if status == "dead" and url not in retried:
+                    retried.add(url)
+                    progress["retries"] += 1
+                    retry = executor.submit(ping, url, proxy, timeout)
+                    futures[retry] = url
+                    pending.add(retry)
+                    continue
                 alive += status == "alive"
                 completed += 1
+                progress[status] += 1
                 connection.execute(
                     """
                     INSERT INTO pings(url, status, status_code, timestamp, cycle_id)
@@ -108,16 +143,24 @@ def run_cycle(connection, urls, proxy=DEFAULT_PROXY, timeout=TIMEOUT, workers=8,
                     (url, status, status_code, observed_at, cycle_id),
                 )
                 if completed % 100 == 0:
-                    connection.commit()
                     logging.info("Cycle %d: %d/%d complete", cycle_id, completed, len(urls))
-        if stopped:
-            # Stop was requested: drop queued pings and record an aborted gap.
+            # Commit every pass: shows progress and never holds the write lock.
+            connection.commit()
+        # Tor can die mid-cycle, which looks exactly like mass service death.
+        # Three tries, so one slow exit node does not discard a good cycle.
+        if not aborted and not any(
+            check_tor(proxy, min(timeout, 20))[0] for _ in range(3)
+        ):
+            aborted = "Tor stopped working during the cycle"
+        if aborted:
+            # Drop queued pings and record a gap.
+            progress["aborted"] = aborted
             for future in futures:
                 future.cancel()
             executor.shutdown(wait=False, cancel_futures=True)
             _abort_cycle(connection, cycle_id, alive)
-            logging.info("Cycle %d aborted by stop request after %d/%d pings",
-                         cycle_id, completed, len(urls))
+            logging.warning("Cycle %d aborted after %d/%d pings: %s",
+                            cycle_id, completed, len(urls), aborted)
             return False
         executor.shutdown(wait=True)
         connection.execute(
@@ -170,6 +213,9 @@ def main():
     if not urls:
         raise SystemExit(f"No valid v3 onion URLs found in {links_path}")
 
+    lock = lock_pinger(args.db)
+    if lock is None:
+        raise SystemExit(f"Another pinger is already running on {args.db}")
     connection = connect_db(args.db)
     ensure_schema(connection)
     first_seen = utc_now()
@@ -191,13 +237,14 @@ def main():
 
     try:
         while not stop_event.is_set():
-            run_cycle(connection, urls, args.proxy, args.timeout, args.workers)
+            run_cycle(connection, urls, args.proxy, args.timeout, args.workers, stop_event)
             if args.once:
                 break
             logging.info("Next cycle in %.0f seconds", args.interval)
             stop_event.wait(args.interval)
     finally:
         connection.close()
+        lock.close()
 
 
 if __name__ == "__main__":

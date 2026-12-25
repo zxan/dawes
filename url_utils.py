@@ -31,3 +31,14 @@ def normalize_onion_url(value, base_url=None):
         return urlunsplit((scheme, netloc, path, parts.query, ""))
     except (TypeError, ValueError):
         return None
+
+
+def service_roots(urls):
+    """One root URL per onion host: the study counts services, not pages."""
+    roots = {}
+    for url in urls:
+        parts = urlsplit(url)
+        root = f"{parts.scheme}://{parts.netloc}"
+        # min() prefers plain http on the default port when a host has several.
+        roots[parts.hostname] = min(roots.get(parts.hostname, root), root)
+    return sorted(roots.values())

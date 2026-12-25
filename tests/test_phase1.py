@@ -4,11 +4,14 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import app as app_module
-from database import connect_db, ensure_schema
+from database import (add_services, connect_db, ensure_schema, lock_pinger,
+                      rebuild_url_stats)
+from jobs import DEFAULT_SETTINGS, CrawlManager, PingerManager, clean_settings
 from pinger import default_links_file, run_cycle
+from report import cycle_history, summarize
 from url_utils import normalize_onion_url
 
 
@@ -101,7 +104,7 @@ class PingerCycleTests(unittest.TestCase):
             self.connection.execute("SELECT COUNT(*) FROM pings").fetchone()[0], 0
         )
 
-    @patch("pinger.ping", side_effect=[("alive", 200), ("dead", None)])
+    @patch("pinger.ping", side_effect=[("alive", 200), ("dead", None), ("dead", None)])
     @patch("pinger.check_tor", return_value=(True, "Tor ready"))
     def test_complete_cycle_updates_stats(self, _health, _ping):
         self.assertTrue(run_cycle(self.connection, self.urls, workers=1))
@@ -116,7 +119,152 @@ class PingerCycleTests(unittest.TestCase):
         self.assertEqual(json.loads(response.body)["current_alive"], 1)
 
 
+    @patch("pinger.ping", side_effect=[("alive", 200), ("dead", None), ("alive", 200)])
+    @patch("pinger.check_tor", return_value=(True, "Tor ready"))
+    def test_one_failed_ping_is_retried_before_counting_as_dead(self, _health, _ping):
+        self.assertTrue(run_cycle(self.connection, self.urls, workers=1))
+        statuses = self.connection.execute("SELECT status FROM pings").fetchall()
+        self.assertEqual([row["status"] for row in statuses], ["alive", "alive"])
+
+    @patch("pinger.ping", return_value=("dead", None))
+    @patch("pinger.check_tor", side_effect=[(True, "ready")] + [(False, "down")] * 3)
+    def test_tor_dying_mid_cycle_is_a_gap_not_mass_death(self, _health, _ping):
+        self.assertFalse(run_cycle(self.connection, self.urls, workers=1))
+        self.assertEqual(
+            self.connection.execute("SELECT status FROM cycles").fetchone()[0], "aborted"
+        )
+        self.assertEqual(summarize(self.connection)["states"]["unchecked"], 2)
+
+    @patch("pinger.ping", return_value=("dead", None))
+    @patch("pinger.check_tor", return_value=(True, "Tor ready"))
+    def test_suspend_mid_cycle_is_a_gap(self, _health, _ping):
+        with patch("pinger._suspended_seconds", side_effect=[0, 3600]):
+            self.assertFalse(run_cycle(self.connection, self.urls, workers=1))
+
+    def test_states_and_churn(self):
+        # One letter per completed cycle: a = alive, d = dead.
+        patterns = {"steady": "aaa", "intermittent": "ada", "lost": "aad", "never": "ddd"}
+        self.connection.execute("DELETE FROM urls")
+        for index in range(3):
+            self.connection.execute(
+                "INSERT INTO cycles VALUES (?, ?, ?, 4, 0, 'completed')",
+                (index + 1, f"2026-01-0{index + 1}", f"2026-01-0{index + 1}"),
+            )
+            self.connection.executemany(
+                "INSERT INTO pings(url, status, timestamp, cycle_id) VALUES (?, ?, 't', ?)",
+                [(name, "alive" if p[index] == "a" else "dead", index + 1)
+                 for name, p in patterns.items()],
+            )
+        rebuild_url_stats(self.connection)
+        stats = summarize(self.connection)
+        self.assertEqual(
+            stats["states"],
+            {"steady": 1, "intermittent": 1, "lost": 1, "never": 1, "unchecked": 0},
+        )
+        self.assertEqual((stats["current_alive"], stats["churned"]), (2, 2))
+        self.assertEqual(
+            [(c["died"], c["returned"]) for c in cycle_history(self.connection)],
+            [(0, 0), (1, 0), (1, 1)],
+        )
+
+    def test_crawled_pages_are_tracked_once_per_service(self):
+        host = "c" * 56 + ".onion"
+        added = add_services(
+            self.connection,
+            [f"http://{HOST_A}/page", f"http://{host}/one", f"http://{host}/two?x=1"],
+        )
+        self.assertEqual(added, 1)
+        urls = [row["url"] for row in self.connection.execute("SELECT url FROM urls")]
+        self.assertIn(f"http://{host}", urls)
+
+
+class JobTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.db = str(Path(self.directory.name) / "test.db")
+        connection = connect_db(self.db)
+        ensure_schema(connection)
+        connection.close()
+
+    def tearDown(self):
+        self.directory.cleanup()
+
+    def crawl(self, fetch, stop_after=None, **settings):
+        """Run a real CrawlManager over a fake web."""
+        manager = CrawlManager()
+
+        def fetch_links(_self, url):
+            if url == stop_after:
+                manager.stop_event.set()
+            return fetch.get(url)
+
+        links = Path(self.directory.name) / "links.txt"
+        with patch("jobs.check_tor", return_value=(True, "Tor ready")), \
+                patch("crawler.OnionCrawler.fetch_links", fetch_links):
+            manager.start(self.db, {**DEFAULT_SETTINGS, "crawl_from": "seeds", **settings},
+                          links, Path(self.directory.name) / "edges.json")
+            manager.thread.join(timeout=10)
+        connection = connect_db(self.db)
+        saved = {row["url"] for row in connection.execute("SELECT url FROM urls")}
+        connection.close()
+        return manager.status(), saved, links.exists()
+
+    def test_crawl_reports_progress_and_saves_services(self):
+        a, b, c = (f"http://{letter * 56}.onion" for letter in "abc")
+        status, saved, files = self.crawl({a: [f"{b}/page", c], c: []}, seeds=[a], depth=2)
+        progress = status["progress"]
+        self.assertEqual(progress["outcome"], "completed")
+        self.assertEqual((progress["fetched"], progress["failed"]), (2, 1))
+        self.assertEqual((saved, progress["added"], files), ({a, b, c}, 3, True))
+        self.assertFalse(status["running"])
+
+    def test_stopped_crawl_keeps_services_but_not_partial_files(self):
+        a, b = (f"http://{letter * 56}.onion" for letter in "ab")
+        status, saved, files = self.crawl({a: [b], b: []}, stop_after=b, seeds=[a], depth=5)
+        self.assertEqual(status["progress"]["outcome"], "stopped")
+        self.assertEqual((saved, files), ({a, b}, False))
+
+    def test_crawl_with_no_answer_is_an_error_and_saves_nothing(self):
+        status, saved, files = self.crawl({}, seeds=[f"http://{HOST_A}"])
+        self.assertIn("answered", status["error"])
+        self.assertEqual((saved, files), (set(), False))
+
+    def test_only_one_pinger_per_database(self):
+        held = lock_pinger(self.db)
+        with self.assertRaises(RuntimeError):
+            PingerManager(self.db).start()
+        held.close()
+        again = lock_pinger(self.db)
+        self.assertIsNotNone(again)
+        again.close()
+
+    def test_settings_are_validated(self):
+        for bad in ({"interval": 5}, {"interval": float("nan")}, {"workers": "x"},
+                    {"seeds": "example.com"}, {"seeds": ""}, {"nope": 1}):
+            with self.assertRaises(ValueError):
+                clean_settings(bad)
+        self.assertEqual(clean_settings({"seeds": HOST_A, "depth": "2"}),
+                         {"seeds": [f"http://{HOST_A}"], "depth": 2})
+
+
 class AppEntryPointTests(unittest.TestCase):
+    def test_start_tor_reports_refusal_and_success(self):
+        refused = Mock(returncode=1, stderr="Access denied\n")
+        with patch("app.subprocess.run", return_value=refused):
+            response = app_module.tor_start()
+        self.assertEqual(response.status_code, 409)
+        self.assertIn(b"Access denied", response.body)
+        with patch("app.subprocess.run", return_value=Mock(returncode=0)) as run, \
+                patch("app.tor_listening", return_value=True), \
+                patch("app.status", return_value={"tor": True}):
+            self.assertEqual(app_module.tor_start(), {"tor": True})
+        self.assertEqual(run.call_args.args[0], ["systemctl", "start", "tor"])
+
+    def test_crawler_refuses_demo_data(self):
+        with patch("app.DEMO_MODE", True), patch("app.crawl_manager.start") as start:
+            self.assertEqual(app_module.crawler_start().status_code, 409)
+        start.assert_not_called()
+
     def test_default_links_file_is_project_output(self):
         self.assertEqual(default_links_file(), Path("links.txt"))
 
@@ -133,7 +281,7 @@ class AppEntryPointTests(unittest.TestCase):
         start_desktop.assert_called_once_with(
             port=8000,
             no_pinger=False,
-            interval=app_module.DEFAULT_INTERVAL,
+            interval=None,  # the saved setting
             demo=False,
             db=None,  # no --db: the served database stays the default
         )
