@@ -1,4 +1,3 @@
-import fcntl
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -31,13 +30,15 @@ def lock_pinger(path):
     """Claim the only pinger slot for this database, or None if it is taken.
 
     Two pingers on one database interleave their cycles. The claim lasts until
-    the returned file is closed, or the process ends in any way.
+    the returned connection is closed, or the process ends in any way. It is an
+    SQLite lock on a separate empty file, so it works on every system.
     """
-    handle = open(f"{path}.lock", "w")
+    handle = sqlite3.connect(f"{path}.lock", timeout=0, isolation_level=None,
+                             check_same_thread=False)
     try:
-        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        handle.execute("BEGIN EXCLUSIVE")
         return handle
-    except OSError:
+    except sqlite3.OperationalError:
         handle.close()
         return None
 

@@ -1,142 +1,147 @@
 # Onion Churn Tracker
 
-A local crawler, Tor-based onion-service pinger, churn reporter, and dashboard.
-It stores observations in SQLite (`onions.db`) and serves the dashboard only on
-`127.0.0.1`.
+Tracks how onion services come and go. It crawls the live Tor network for `.onion`
+addresses, checks each one on a schedule, and measures how many disappear.
 
-## Requirements
+Everything runs on your own computer. Results are stored in a local SQLite file,
+`onions.db`, and the app is only reachable from the same machine.
 
-- Python 3
-- Tor running locally with a SOCKS5 proxy on `127.0.0.1:9050`
-- Fedora: install Tor with `sudo dnf install tor`
+- [Install on Linux](#install-on-linux)
+- [Install on Windows](#install-on-windows)
+- [Using the app](#using-the-app)
+- [How a service is judged alive](#how-a-service-is-judged-alive)
+- [Move your data to another computer](#move-your-data-to-another-computer)
+- [Command line](#command-line)
+- [Troubleshooting](#troubleshooting)
 
-## Set up
+| System | State |
+|---|---|
+| Fedora 44 | Developed and tested here |
+| Other Linux | Should work with the packages below, not tested |
+| Windows 10 and 11 | Supported in code, not yet tested on a real Windows machine |
 
-From the project directory:
+Every system needs Python 3.11 or newer and Tor.
 
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
-```
+## Install on Linux
 
-Start Tor:
+1. Install Tor and the system web view.
 
-```bash
-sudo systemctl enable --now tor
-```
+   Fedora:
 
-Verify that requests through Tor really exit through the Tor network before
-crawling or pinging:
+   ```bash
+   sudo dnf install git tor python3-gobject webkit2gtk4.1
+   ```
 
-```bash
-curl --socks5-hostname 127.0.0.1:9050 \
-  https://check.torproject.org/api/ip
-```
+   Debian or Ubuntu:
 
-The response must include `"IsTor":true`. The crawler and pinger refuse to
-trust a cycle when this check fails.
+   ```bash
+   sudo apt install git tor python3-venv python3-gi gir1.2-webkit2-4.1
+   ```
 
-## Crawl
+2. Download the app and install its Python packages. Use the system Python, because
+   the web view packages above belong to it.
 
-The crawler defaults to the seed configured in `crawler.py`, depth 3, 8 workers,
-a 0.25-second delay, and a 30-second request timeout. The seed can rotate or go
-offline; use a current v3 onion URL if it no longer works.
+   ```bash
+   git clone https://github.com/zxan/dawes.git
+   cd dawes
+   python3 -m venv .venv
+   .venv/bin/python -m pip install -r requirements.txt
+   cp links_hosts.txt links.txt
+   ```
 
-Run a crawl and add the services it discovers to the database, one entry per onion
-host however many of its pages were found:
+   The last line loads the 533 services this project already tracks. Without it the
+   app starts empty, and you must run the crawler from an address you enter.
 
-```bash
-python app.py crawl
-```
+3. Start Tor now and at every boot:
 
-Choose a seed, depth, and request delay explicitly:
+   ```bash
+   sudo systemctl enable --now tor
+   ```
 
-```bash
-python app.py crawl \
-  --seed "http://<56-character-v3-address>.onion" \
-  --depth 3 \
-  --workers 4 \
-  --delay 1 \
-  --timeout 30
-```
+4. Add the app to the application menu. Run this inside the `dawes` folder:
 
-You can pass `--seed` more than once. The command writes `links.txt` and
-`edges.json` in the project directory and adds new services to `onions.db`.
-It replaces the previous crawl output files, but does not delete database
-records. A crawl can take a long time; keep the delay reasonable.
+   ```bash
+   mkdir -p ~/.local/share/applications
+   cat > ~/.local/share/applications/onion-churn-tracker.desktop <<EOF
+   [Desktop Entry]
+   Type=Application
+   Name=Onion Churn Tracker
+   Comment=Track how onion services come and go
+   Exec="$PWD/.venv/bin/python" "$PWD/app.py"
+   Path=$PWD
+   Icon=$PWD/static/icon-512.png
+   Terminal=false
+   Categories=Network;
+   EOF
+   ```
 
-To run only the crawler, without importing results into the database:
+Open **Onion Churn Tracker** from the menu. The terminal is not needed again.
 
-```bash
-python crawler.py --depth 3
-```
+## Install on Windows
 
-Its options include `--seed`, `--workers`, `--delay`, `--timeout`, `--proxy`,
-`--links`, and `--edges`. Use `python crawler.py --help` to see all options.
+1. Open PowerShell and install Python, Git and Tor Browser:
 
-## Run the app and background pinger
+   ```powershell
+   winget install Python.Python.3.13
+   winget install Git.Git
+   winget install TorProject.TorBrowser
+   ```
 
-Run these commands from the project folder (`cd` into the folder that contains
-`app.py`):
+   Close PowerShell and open it again so that it finds the new programs.
 
-```bash
-cd /path/to/onion-churn-tracker
-source .venv/bin/activate
-python app.py                 # standalone desktop app (no browser)
-python app.py app             # same as above, explicit form
-python app.py server          # optional: local web server on 127.0.0.1:8000
-python app.py crawl           # run a crawl
-python app.py demo            # seed demo data and print report
-python app.py report          # print churn report to the terminal
-```
+2. Download the app and install its Python packages:
 
-The default command opens a standalone window with its own icon. It does not
-need a browser. On Fedora the window uses the system WebKit view; install it
-once if needed:
+   ```powershell
+   cd $HOME
+   git clone https://github.com/zxan/dawes.git
+   cd dawes
+   py -m venv .venv
+   .venv\Scripts\python -m pip install -r requirements.txt
+   copy links_hosts.txt links.txt
+   ```
 
-```bash
-sudo dnf install python3-gobject webkit2gtk4.1
-```
+3. Create a desktop shortcut. Run this inside the `dawes` folder:
 
-Everything can be controlled from the window. On the development laptop it is also
-in the application menu as **Onion Churn Tracker**
-(`~/.local/share/applications/onion-churn-tracker.desktop`).
+   ```powershell
+   $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut("$([Environment]::GetFolderPath('Desktop'))\Onion Churn Tracker.lnk")
+   $shortcut.TargetPath = "$PWD\.venv\Scripts\pythonw.exe"
+   $shortcut.Arguments = "app.py"
+   $shortcut.WorkingDirectory = "$PWD"
+   $shortcut.Save()
+   ```
+
+Each time you use it, open Tor Browser first, click **Connect**, and leave it open.
+Then open **Onion Churn Tracker** from the desktop. The app uses Tor Browser's
+connection. The **Start Tor** button only works on Linux.
+
+If the window does not open, install the
+[WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/), which
+Windows 11 already includes, or use the [browser version](#command-line).
+
+## Using the app
 
 - **Overview**: headline figures, start and stop buttons for both jobs, the
   alive-over-time chart (grey bands are gaps where nothing was measured), and
   services by state.
 - **Services**: searchable, sortable table with each service's last 24 results.
-  Click an address to copy it; addresses are never opened from the app.
-- **Pinger**: start, stop, live progress, settings, check history and activity log.
-  Stopping during a check records that check as a gap.
-- **Crawler**: start, stop, live progress, settings and activity log. It can start
-  from the services alive at the last check or from addresses you enter. New
-  services are saved page by page, so stopping keeps them. `links.txt` and
-  `edges.json` are only replaced by a crawl that finishes.
+  Click an address to copy it. Addresses are never opened from the app.
+- **Pinger**: checks every tracked service again and again. Start, stop, progress,
+  settings, check history and activity log. Stopping during a check records that
+  check as a gap.
+- **Crawler**: follows links to find new services. It starts from the services alive
+  at the last check, or from addresses you enter. New services are saved page by
+  page, so stopping keeps them.
 - **Report**: the churn figures, with a button to copy the full text report.
-- **Sidebar**: switch between live and demo data, and start Tor if it is not running
-  (the desktop asks for your password).
+- **Sidebar**: switch between live and demo data, and see whether Tor is running.
 
-Settings are saved in `settings.json`. The pinger starts when the app opens unless
-you turn that off on the Pinger page. Both jobs run only while the app is open, and
-only one pinger can run on a database at a time.
+The pinger starts when the app opens unless you turn that off on the Pinger page.
+Both jobs run only while the app is open and the computer is awake, so turn off
+automatic sleep while collecting data. Only one pinger can run on a database at a
+time.
 
-The app stays local on `127.0.0.1`. Do not deploy it to a public server: it
-reads a local SQLite database and has no login.
-
-Set a different cycle interval in seconds, or start without the pinger running:
-
-```bash
-python app.py app --interval 3600
-python app.py app --no-pinger
-python app.py app --demo --interval 15
-```
-
-The pinger begins a cycle as soon as it starts. An interval of `3600` means one
-hour of waiting after each cycle finishes. Aborted cycles are recorded as gaps
-rather than as observations that every service was dead.
+**Demo data** is synthetic. It fills the app at once and simulates a check every few
+seconds, for showing the app without waiting. A banner marks it on every page, and it
+is kept in its own file, `onions_demo.db`.
 
 ## How a service is judged alive
 
@@ -144,114 +149,66 @@ rather than as observations that every service was dead.
   are not followed, because the target can be a different host.
 - A failed ping is tried once more after the rest of the queue. Only a second
   failure is recorded as dead.
-- A cycle is discarded as a gap if Tor fails its check at the start or the end, if
-  the laptop slept for more than a minute during it, or if monitoring was paused.
+- A check is discarded as a gap if Tor fails at the start or the end, if the
+  computer slept for more than a minute during it, or if the pinger was stopped.
 
-The retry, redirect, end-of-cycle and sleep rules were added on 25 December 2026.
-Cycles recorded before then counted a single timeout as dead, so they overstate
+The retry, redirect, end-of-check and sleep rules were added on 25 December 2026.
+Checks recorded before then counted a single timeout as dead, so they overstate
 churn. Do not compare the two periods directly.
 
-## Browser version
+## Move your data to another computer
 
-To open the same dashboard in a browser instead of the desktop window (for
-example on a machine without a display):
+Git does not include your results. Close the app, then copy `onions.db` into the
+`dawes` folder on the other computer. Copy `settings.json` too if you want the same
+settings. Collect on one computer at a time: two copies of the database cannot be
+merged.
 
-```bash
-python app.py server --no-pinger
-# then open http://127.0.0.1:8000/
-```
+## Command line
 
-## Demo mode (no waiting for real cycles)
+The app does not need any of these. On Windows, write `.venv\Scripts\python` instead
+of `.venv/bin/python`.
 
-A real cycle probes thousands of onion services and can take hours. To show a
-fully populated, changing dashboard immediately:
+| Command | What it does |
+|---|---|
+| `.venv/bin/python app.py` | Open the app |
+| `.venv/bin/python app.py server` | Use a browser instead, at <http://127.0.0.1:8000/> |
+| `.venv/bin/python app.py app --demo` | Open with demo data |
+| `.venv/bin/python app.py app --no-pinger` | Open without starting the pinger |
+| `.venv/bin/python app.py crawl --depth 2` | Crawl once and add new services |
+| `.venv/bin/python app.py report` | Print the report |
+| `.venv/bin/python pinger.py --once` | Run one check of the addresses in `links.txt` |
+| `.venv/bin/python -m unittest tests.test_phase1` | Run the tests |
 
-```bash
-python app.py demo                 # seed 12 cycles + 1 gap (backs up the old DB)
-python app.py app --demo --interval 15
-```
+Add `--help` to any of them to see every option.
 
-`--demo` (or the **Demo** button in the app) appends a fast simulated cycle,
-so the tiles, chart, and churn numbers move while you watch. The UI shows a
-permanent demo-data banner. The previous database is preserved as
-`onions.db.bak-<timestamp>`. Use **Live** mode (or normal `python app.py`) for
-real Tor pings.
+## Files
 
-## Run the pinger separately
+| File | Contents |
+|---|---|
+| `onions.db` | All real results. Back this up. |
+| `onions_demo.db` | Synthetic demo data |
+| `settings.json` | Settings saved from the app |
+| `links.txt`, `edges.json` | Addresses and links from the last finished crawl |
+| `links_hosts.txt` | The 533 services tracked by this project |
+| `app.py` | Window, web server and commands |
+| `jobs.py` | The pinger and crawler as the app runs them |
+| `pinger.py`, `crawler.py` | One check, and one crawl |
+| `report.py`, `database.py` | Statistics, and the database |
+| `static/` | The interface |
 
-Run one cycle and exit:
-
-```bash
-python pinger.py --once
-```
-
-Run repeated cycles, using a custom interval in seconds:
-
-```bash
-python pinger.py --interval 3600
-```
-
-The standalone pinger reads `links.txt` by default. To use a different file or
-database, pass `--links` and/or `--db`. To populate `links.txt` from URLs already
-stored in the database (useful when the file contains only a seed):
-
-```bash
-python - <<'PY'
-import sqlite3
-
-with sqlite3.connect("onions.db") as db:
-    urls = db.execute("SELECT url FROM urls ORDER BY url").fetchall()
-
-with open("links.txt", "w", encoding="utf-8") as links:
-    links.writelines(f"{url}\n" for (url,) in urls)
-
-print(f"Wrote {len(urls)} URLs to links.txt")
-PY
-```
-
-Do not run the standalone pinger and the dashboard pinger against the same
-database at the same time. Stop one before starting the other.
-
-## Print a report
-
-```bash
-python app.py report
-```
-
-Alternatively, run the report script directly. It accepts a database path:
-
-```bash
-python report.py --db onions.db
-```
-
-The report summarizes discovered URLs, completed and aborted cycles, alive
-history, churn, observed lifespan, and per-cycle results.
-
-## Data and useful endpoints
-
-- `onions.db` — SQLite database containing URLs, pings, and cycles. Keep this
-  file to preserve your history.
-- `links.txt` — latest crawler output and standalone-pinger input.
-- `edges.json` — latest crawl link graph.
-- `GET /api/summary` — dashboard summary as JSON.
-- `GET /api/cycles` — cycle history, including aborted gaps.
-- `GET /api/urls` — paginated services; supports `page`, `page_size`, `search`,
-  `state` (`steady`, `intermittent`, `lost`, `never`, `unchecked`), `sort`, and
-  `direction`.
-- `GET /api/graph` — latest graph data.
-
-Generated crawl outputs are ignored by Git. Back up `onions.db` separately if
-you need to retain observations across machines or before changing the database.
+The raw data is also available as JSON while the app runs: `/api/summary`,
+`/api/cycles`, `/api/urls`, `/api/report` and `/api/graph`.
 
 ## Troubleshooting
 
-- If the health check does not return `"IsTor":true`, verify that the Tor
-  service is running and listening on `127.0.0.1:9050`.
-- If a cycle is aborted, check the pinger logs and Tor health before interpreting
-  any service status. Aborted cycles do not count as dead responses.
-- If no URLs are pinged, confirm that `links.txt` exists and contains valid v3
-  onion URLs, or export the URLs from the database using the command above.
-- If the default seed cannot be reached, provide a current v3 onion URL with
-  `--seed`.
-- Run `python app.py --help`, `python app.py crawl --help`, or
-  `python pinger.py --help` to inspect command options.
+- **Tor is "Not running"**: on Linux, click **Start Tor**. On Windows, open Tor
+  Browser and click **Connect**. The app looks for the Tor service on port 9050, then
+  for Tor Browser on port 9150.
+- **A check became a gap**: the Pinger page says why. Gaps are never counted as
+  dead services.
+- **"There are no services to check yet"**: close the app, copy `links_hosts.txt` to
+  `links.txt`, and open it again.
+- **The crawler finds nothing**: use **Services alive at the last check**. The
+  default start address no longer links to other sites.
+- **"Another window or program is already running the pinger"**: close the other one.
+- **The window does not open**: run `app.py` from a terminal to see the reason.

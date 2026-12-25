@@ -20,7 +20,7 @@ from demo_data import DEFAULT_URL_COUNT, DEMO_DB_FILE, ensure_demo_data, seed_de
 from jobs import (DEFAULT_SETTINGS, ActivityLog, CrawlManager,
                   PingerManager, clean_settings, load_settings)
 from report import SERVICES_SQL, STATES, cycle_history, lifespans, report_text, summarize
-from tor_utils import check_tor, tor_listening
+from tor_utils import check_tor, local_proxy, tor_listening
 from url_utils import normalize_onion_url
 
 
@@ -343,7 +343,8 @@ def tor_start():
         result = subprocess.run(["systemctl", "start", "tor"], capture_output=True,
                                 text=True, timeout=120, check=False)
     except (OSError, subprocess.TimeoutExpired):
-        return problem("Tor could not be started from here.")
+        return problem("Tor cannot be started from here. Open Tor Browser, click Connect, "
+                       "and leave it open.")
     if result.returncode:
         reason = (result.stderr.strip().splitlines() or ["no reason given"])[0]
         return problem(f"Tor did not start: {reason}")
@@ -423,11 +424,12 @@ def run_crawl_cli(seed=None, depth=3, workers=8, delay=0.25, timeout=30,
     seeds = [normalize_onion_url(s) for s in seeds]
     if any(s is None for s in seeds):
         raise SystemExit("Invalid seed URL")
-    healthy, message = check_tor(crawler_module.DEFAULT_PROXY, min(timeout, 20))
+    proxy = local_proxy()
+    healthy, message = check_tor(proxy, min(timeout, 20))
     logging.info(message)
     if not healthy:
         raise SystemExit("Refusing to crawl without a verified Tor connection")
-    crawler = crawler_module.OnionCrawler(crawler_module.DEFAULT_PROXY, timeout, workers, delay)
+    crawler = crawler_module.OnionCrawler(proxy, timeout, workers, delay)
     urls, page_edges = crawler.crawl(sorted(set(seeds)), depth)
     crawler_module.write_outputs(urls, page_edges, links, edges)
     connection = connect_db(DB_FILE)
@@ -521,10 +523,8 @@ def _import_webview():
     except ImportError:
         pass
     raise SystemExit(
-        "The standalone desktop window needs pywebview and a system web view.\n"
-        "Install them, then run the app again:\n"
-        "  python -m pip install -r requirements.txt\n"
-        "  sudo dnf install python3-gobject webkit2gtk4.1   # Fedora\n"
+        "The desktop window needs pywebview and a system web view.\n"
+        "See 'Install' in README.md for the packages on each system.\n"
         "Use 'python app.py server' to serve in a browser instead."
     )
 
@@ -553,7 +553,8 @@ def start_desktop(port=8000, no_pinger=False, interval=None, demo=False,
     _configure_runtime(interval=interval, demo=demo, db=db, no_pinger=no_pinger)
     actual_port = _pick_port(port)
     server = uvicorn.Server(
-        uvicorn.Config(app, host="127.0.0.1", port=actual_port, log_level="warning")
+        uvicorn.Config(app, host="127.0.0.1", port=actual_port, log_level="warning",
+                       log_config=None)  # its default needs a terminal
     )
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()

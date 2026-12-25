@@ -13,7 +13,7 @@ from database import add_services, connect_db, ensure_schema, lock_pinger
 from demo_data import simulate_cycle
 from pinger import default_links_file, load_urls, run_cycle
 from report import SERVICES_SQL
-from tor_utils import DEFAULT_PROXY, check_tor
+from tor_utils import check_tor, local_proxy
 from url_utils import normalize_onion_url
 
 DEFAULT_INTERVAL = 6 * 60 * 60
@@ -232,7 +232,7 @@ class PingerManager(Job):
             return
         self.progress = progress = {"started": time.time()}
         try:
-            if run_cycle(connection, urls, timeout=self.timeout, workers=self.workers,
+            if run_cycle(connection, urls, proxy=local_proxy(), timeout=self.timeout, workers=self.workers,
                          stop_event=self.stop_event, progress=progress):
                 self._mark_sleep_gap(connection)
             elif not self.stop_event.is_set():
@@ -294,7 +294,8 @@ class CrawlManager(Job):
             else:
                 seeds = settings["seeds"]
             logging.info("Crawl started. Start addresses: %d", len(seeds))
-            healthy, message = check_tor()
+            proxy = local_proxy()
+            healthy, message = check_tor(proxy)
             logging.info(message)
             if not healthy:
                 raise RuntimeError("Tor is not working, so the crawl did not start.")
@@ -304,7 +305,7 @@ class CrawlManager(Job):
                 progress["added"] += add_services(connection, urls)
 
             crawl = crawler_module.OnionCrawler(
-                DEFAULT_PROXY, settings["crawl_timeout"], settings["crawl_workers"],
+                proxy, settings["crawl_timeout"], settings["crawl_workers"],
                 settings["delay"],
             )
             urls, edges = crawl.crawl(sorted(seeds), settings["depth"],

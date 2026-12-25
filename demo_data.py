@@ -73,13 +73,12 @@ def seed_demo(db_path=None, cycles=CYCLES, url_count=DEFAULT_URL_COUNT, backup=T
         stamp = _now().strftime("%Y%m%d-%H%M%S")
         shutil.copy2(db_path, db_path.with_name(f"{db_path.name}.bak-{stamp}"))
 
-    for suffix in ("", "-wal", "-shm", "-journal"):
-        target = Path(str(db_path) + suffix)
-        if target.exists():
-            target.unlink()
-
     connection = connect_db(db_path)
     ensure_schema(connection)
+    # Emptied, not deleted: the dashboard may have the file open.
+    for table in ("pings", "cycles", "urls", "sqlite_sequence"):
+        connection.execute(f"DELETE FROM {table}")
+    connection.commit()
 
     rng = random.Random(20261030)
     start = _now() - timedelta(hours=CYCLE_HOURS * (cycles - 1))

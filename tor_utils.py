@@ -1,10 +1,10 @@
 import socket
-from urllib.parse import urlsplit
 
 import requests
 
 
-DEFAULT_PROXY = "socks5h://127.0.0.1:9050"
+TOR_PORTS = (9050, 9150)  # the Tor service, then Tor Browser
+DEFAULT_PROXY = f"socks5h://127.0.0.1:{TOR_PORTS[0]}"
 TOR_CHECK_URL = "https://check.torproject.org/api/ip"
 
 
@@ -12,14 +12,24 @@ def proxies(proxy=DEFAULT_PROXY):
     return {"http": proxy, "https": proxy}
 
 
-def tor_listening(proxy=DEFAULT_PROXY):
-    """Cheap local check that the daemon is up. It does not prove Tor is routing."""
-    parts = urlsplit(proxy)
-    try:
-        socket.create_connection((parts.hostname, parts.port), timeout=0.5).close()
-        return True
-    except OSError:
-        return False
+def _listening_port():
+    for port in TOR_PORTS:
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=0.5).close()
+            return port
+        except OSError:
+            continue
+    return None
+
+
+def tor_listening():
+    """Cheap local check that Tor is up. It does not prove Tor is routing."""
+    return _listening_port() is not None
+
+
+def local_proxy():
+    """Proxy URL of the running Tor service, or else of an open Tor Browser."""
+    return f"socks5h://127.0.0.1:{_listening_port() or TOR_PORTS[0]}"
 
 
 def check_tor(proxy=DEFAULT_PROXY, timeout=20):

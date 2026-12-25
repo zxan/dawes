@@ -1,155 +1,42 @@
-# Two-Day Demo Runbook
+# Demo runbook
 
-## The simple version
+Everything here is done in the app. See the [README](README.md) to install it.
 
-Use the **dashboard command** to run the app and its built-in pinger together:
+## Before the demo: collect data
 
-```bash
-python app.py server --interval 3600
-```
+The database holds 650 services and five completed checks. Those five were recorded
+before the retry rule and overstate churn (see "How a service is judged alive" in the
+README), so new checks matter more than new services.
 
-Keep that terminal and the laptop awake until the demo. The pinger starts
-immediately, updates `onions.db`, and repeats after each cycle plus the
-configured interval. Open <http://127.0.0.1:8000/> to see the dashboard.
+1. Plug the laptop in and turn off automatic sleep.
+2. Open **Onion Churn Tracker**. The sidebar must say that Tor is running.
+3. On the **Pinger** page, set **Check every** to 1 hour and save.
+4. Click **Start pinger** if it is not already running.
+5. Leave the window open. Closing it stops the checks.
 
-For this two-day run, **do not also run `crawler.py` or `pinger.py`**. Those are
-standalone alternatives, not extra steps. You already have 533 services in the
-database, and the dashboard pinger checks the URLs in the database even though
-`links.txt` currently contains only one seed.
+The hour is counted from the end of one check to the start of the next. Earlier checks
+took 20 to 32 minutes, and the retry rule makes them longer. Aim for at least four
+completed checks spread over a day or more.
 
-## Start collecting data now
+Crawling is optional. If you want more services, run the crawler early, so that they
+are included in every later check.
 
-Run these commands from the project directory. Activate the existing virtual
-environment first:
+## During the demo
 
-```bash
-source .venv/bin/activate
-```
+1. **Overview**: the headline figures and the chart. Grey bands are gaps where nothing
+   was measured, not services dying.
+2. Click **Down, was alive** to list the services that disappeared.
+3. **Pinger**: live progress and the history of every check.
+4. **Crawler**: click **Start crawler** to show new services being found.
+5. **Report**: the final figures.
 
-If you have not set it up on this machine yet:
+No network at the venue? Switch **Data** to **Demo** in the sidebar. The banner says
+the data is synthetic, and so should you.
 
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements.txt
-```
+## If something goes wrong
 
-Start Tor and verify it is routing:
+- **Tor is not running**: click **Start Tor** in the sidebar.
+- **The laptop restarted**: open the app again. The pinger starts by itself.
+- **A check became a gap**: the Pinger page says why. The next one runs on schedule.
 
-```bash
-sudo systemctl enable --now tor
-curl --socks5-hostname 127.0.0.1:9050 \
-  https://check.torproject.org/api/ip
-```
-
-Continue only if the response contains `"IsTor":true`. Check the current
-database once before starting:
-
-```bash
-python app.py report
-```
-
-The database contains 533 services and five completed cycles, all recorded before
-the retry rule (see "How a service is judged alive" in the README). **The main thing to do now is collect new
-completed cycles**, not to crawl again.
-
-Start the dashboard and one-hour-interval pinger:
-
-```bash
-systemd-inhibit --what=sleep \
-  --why="Collecting Onion Churn Tracker demo data" \
-  python app.py server --interval 3600
-```
-
-`systemd-inhibit` helps prevent the laptop from suspending during data
-collection. Keep the laptop plugged in, connected to the internet, and leave
-this terminal running. If `systemd-inhibit` is unavailable, run:
-
-```bash
-python app.py server --interval 3600
-```
-
-Then open <http://127.0.0.1:8000/>. A cycle starts right away. The pinger checks
-Tor at the start of every cycle and records a gap if the check fails. Keep the
-server running overnight and through the two-day collection period.
-
-The one-hour interval is a wait **after** a cycle finishes, not a promise that
-every cycle takes one hour. Checking 533 onion services takes roughly
-20 to 60 minutes. Wait for the dashboard/report to show completed cycles; aborted cycles
-are gaps, not evidence that services were dead.
-
-## Optional: add newly crawled URLs
-
-Skip this unless you specifically want to discover more URLs and have a
-currently working v3 onion seed. Crawling can take a long time and is not
-required to update the existing database.
-
-If you do crawl, do it **before** starting the dashboard pinger:
-
-```bash
-python app.py crawl \
-  --seed "http://<56-character-v3-address>.onion" \
-  --depth 1 \
-  --workers 4 \
-  --delay 1
-```
-
-This adds discovered URLs to `onions.db` and replaces the current `links.txt`
-and `edges.json` crawl outputs. Do not use the example placeholder literally;
-replace it with a real, reachable v3 onion address. If you do not have a
-verified live seed, skip the crawl.
-
-## Demo-day flow
-
-### If the app is still running
-
-1. Open <http://127.0.0.1:8000/>.
-2. Show the Overview page, including any grey gaps in the chart. Click "Down, was
-   alive" to list the services that died, then show the Pinger and Crawler pages.
-3. In a **second terminal**, from the project directory, show the text report:
-
-   ```bash
-   source .venv/bin/activate
-   python app.py report
-   ```
-
-Do not start a second pinger. The dashboard’s built-in pinger is already
-collecting data and writing to the same database.
-
-### If the app was stopped or the laptop restarted
-
-Start Tor and verify it as above, then start the app again:
-
-```bash
-source .venv/bin/activate
-systemd-inhibit --what=sleep \
-  --why="Running Onion Churn Tracker demo" \
-  python app.py server --interval 3600
-```
-
-Open <http://127.0.0.1:8000/>. This starts the pinger immediately. To print the
-report, use another terminal and run `python app.py report`.
-
-## Commands to remember
-
-| What you want | Command |
-|---|---|
-| Dashboard plus automatic database updates | `python app.py server --interval 3600` |
-| Text report | `python app.py report` |
-| Optional URL discovery crawl | `python app.py crawl --depth 1 --workers 4 --delay 1` |
-
-For this demo plan, prefer these `app.py` commands. Do not run
-`python pinger.py` alongside the dashboard: that would start a second pinger
-against the same database. Do not run `python crawler.py` for the optional crawl:
-`python app.py crawl` also imports the results into the database.
-
-## Quick checks
-
-- Dashboard not loading: confirm the server terminal is still running; the URL
-  is <http://127.0.0.1:8000/>.
-- Aborted cycle: check Tor and the server terminal output. An aborted cycle is
-  shown as a gap and does not add dead pings.
-- Few completed cycles: leave the laptop awake longer. Each cycle probes the
-  stored URLs and may take substantial time.
-- Preserve the results: keep `onions.db`. It contains the cycle and ping
-  history used by both the dashboard and report.
+Afterwards, close the app and make a copy of `onions.db`.
